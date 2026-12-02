@@ -64,6 +64,7 @@ LEGACY_CONFIG_FILE = pathlib.Path(
 )
 STATE_FILE = pathlib.Path(os.environ.get("TAILMOX_CLUSTER_STATE_FILE", "/etc/pve/tailmox/state.json"))
 LINK_QUALITY_TTL_SECONDS = 30
+TAILNET_LINK_QUALITY_MEASUREMENT = "tailmox_tailnet_link_quality"
 LINK_QUALITY_CACHE = {"generatedAt": 0, "links": []}
 LINK_QUALITY_HISTORY_LIMIT = 120
 LINK_QUALITY_HISTORY = {}
@@ -1283,7 +1284,7 @@ def influx_link_quality_history():
     rows = influx_query(f'''
 from(bucket: "{escape_string(config["bucket"])}")
   |> range(start: -1h)
-  |> filter(fn: (r) => r._measurement == "tailmox_corosync_link_quality")
+  |> filter(fn: (r) => r._measurement == "{TAILNET_LINK_QUALITY_MEASUREMENT}")
   |> filter(fn: (r) => r._field == "packet_loss_percent" or r._field == "avg_ms" or r._field == "max_ms" or r._field == "jitter_ms")
   |> aggregateWindow(every: 1m, fn: last, createEmpty: false)
   |> sort(columns: ["_time"])
@@ -1341,7 +1342,7 @@ def export_link_quality(links, timestamp):
     for link in links:
         lines.append(
             line_protocol(
-                "tailmox_corosync_link_quality",
+                TAILNET_LINK_QUALITY_MEASUREMENT,
                 {
                     "host": hostname,
                     "peer_host": link.get("hostname"),

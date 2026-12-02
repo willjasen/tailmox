@@ -40,6 +40,37 @@ assert all('r.host ==' not in flux for flux in captured)
 assert all("range(start: -1h)" in flux for flux in captured)
 assert all("aggregateWindow(every: 1m, fn: last, createEmpty: false)" in flux for flux in captured)
 
+new_measurement = "tailmox_tailnet_link_quality"
+old_measurement = "tailmox_corosync_link_quality"
+assert f'r._measurement == "{new_measurement}"' in captured[2]
+assert old_measurement not in captured[2]
+
+mixed_rows = [
+    {"_time": "2026-09-17T01:00:00Z", "_measurement": old_measurement, "_field": "avg_ms", "_value": "99", "host": "pve3", "peer_host": "pve4"},
+    {"_time": "2026-09-17T01:00:00Z", "_measurement": new_measurement, "_field": "avg_ms", "_value": "1.5", "host": "pve3", "peer_host": "pve4"},
+]
+def mixed_query(flux, timeout=8):
+    assert f'r._measurement == "{new_measurement}"' in flux
+    assert old_measurement not in flux
+    return [row for row in mixed_rows if row["_measurement"] == new_measurement]
+
+function_globals["influx_query"] = mixed_query
+link_series = module["influx_link_quality_history"]()
+assert len(link_series) == 1
+assert link_series[0]["samples"][0]["avgMs"] == 1.5
+mixed_rows.pop()
+assert module["influx_link_quality_history"]() == []
+
+written = []
+function_globals["write_influx"] = lambda lines: written.extend(lines)
+module["export_link_quality"](
+    [{"hostname": "pve4", "ip": "192.0.2.4", "avgMs": 1.5, "status": "joined"}],
+    123,
+)
+assert len(written) == 1
+assert written[0].startswith(new_measurement + ",")
+assert old_measurement not in written[0]
+
 function_globals["influx_query"] = lambda flux, timeout=8: [
     {"_time": "2026-09-17T01:00:00Z", "_measurement": "tailmox_icmp", "_field": "average_ms", "_value": "1.5", "host": "pve3", "node": "pve4"},
     {"_time": "2026-09-17T01:00:00Z", "_measurement": "tailmox_icmp", "_field": "average_ms", "_value": "2.5", "host": "pve4", "node": "pve3"},

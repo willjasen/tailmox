@@ -289,8 +289,9 @@ audit. It verifies that every configured node has active and enabled monitor
 and Influx exporter services, a localhost port `8088` backend, and an HTTPS
 port `8088` Tailscale Serve root proxy to `http://localhost:8088`. It also
 checks that required
-ICMP, TCP, Corosync cmap, and link-quality measurements are fresh in InfluxDB,
-and that every directed host-to-host link is represented. Any missing, stale,
+ICMP, TCP, Corosync cmap, and legacy ICMP link-quality measurements are fresh
+in InfluxDB, and that every directed host-to-host link is represented. This
+audit checks the periodic exporter, not Tailnet probe history. Any missing, stale,
 unexpected, disabled, or unreachable component makes the command return
 nonzero.
 
@@ -316,7 +317,7 @@ logs, configuration, credentials, and raw command output never enter the public
 snapshot. Point Cloudflare Tunnel at
 `http://localhost:8089`, never `8088`.
 
-The public Corosync link-quality section includes a hostname-only topology. It
+The public Tailnet link-quality section includes a hostname-only topology. It
 combines both measured directions into one host-pair edge, labels the edge with
 the higher current average latency, colors degraded and offline paths, and
 shows missing measurements as neutral links. Its detail table preserves the
@@ -378,9 +379,13 @@ initialized, the web interface automatically creates an encrypted migration
 proposal. The plaintext files are removed only after every registered host has
 accepted that exact revision and it becomes active.
 
-When configured, Tailmox writes `tailmox_cluster_status`,
-`tailmox_corosync_member`, `tailmox_corosync_link_quality`, and
+When configured, the monitor writes `tailmox_cluster_status`,
+`tailmox_corosync_member`, `tailmox_tailnet_link_quality`, and
 `tailmox_corosync_config` measurements using InfluxDB line protocol. The
+Tailnet history graph reads only `tailmox_tailnet_link_quality`, keeping it
+separate from older `tailmox_corosync_link_quality` ICMP samples. Existing data
+is retained; during a rolling upgrade, only upgraded hosts contribute Tailnet
+probe history as their monitors collect it. The
 cluster status measurement includes active, configured, quorum, and offline
 node counts. `tailmox_corosync_config` includes the global knet MTU setting,
 PMTUD interval, knet ping interval and timeout, token timing, consensus timing,
@@ -393,9 +398,9 @@ The older periodic test collector is still available as `tailmox analytics`. It 
 To export the latency and TCP results from the read-only `tailmox check` to InfluxDB, configure
 InfluxDB in the monitor settings, then run `tailmox influx install`. The exporter
 runs the real Tailmox monitoring check once per minute and writes
-`tailmox_icmp`, `tailmox_tcp`, and `tailmox_corosync_link_quality`
-measurements. The per-host link-quality export keeps the shared topology graph
-current without requiring anyone to open each host's private monitor. Use
+`tailmox_icmp`, `tailmox_tcp`, and the legacy ICMP
+`tailmox_corosync_link_quality` measurements. These ICMP measurements do not
+populate the Tailnet link graph. Use
 `tailmox influx restart` or `tailmox influx uninstall` to manage it.
 
 ---
