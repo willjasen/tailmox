@@ -776,31 +776,53 @@ def tailscale_probe_target(peer):
     return str(ips[0]).strip() if ips else ""
 
 
+def is_local_link_member(name, ip, peer, tailscale_data, local_ips):
+    self_peer = (tailscale_data or {}).get("Self")
+    local_hostname = socket.gethostname().strip().lower().rstrip(".").split(".", 1)[0]
+    member_hostname = str(name or "").strip().lower().rstrip(".").split(".", 1)[0]
+    return (
+        bool(ip and ip in local_ips)
+        or bool(peer and self_peer and peer is self_peer)
+        or bool(member_hostname and member_hostname == local_hostname)
+    )
+
+
 def measure_link_quality(members, local_ips, measured_at, tailscale_data=None, configured_nodes=None):
-    results = []
+    probe_count = 8
     configured_by_nodeid = {str(node.get("nodeid")): node for node in (configured_nodes or [])}
-    for member in members:
+
+    def measure(member):
         ip = member.get("ip")
-        if not ip or ip in local_ips:
-            continue
+        if not ip:
+            return None
 
         configured = configured_by_nodeid.get(str(member.get("nodeid")), {})
         name = configured.get("name") or member.get("name") or ""
         peer = tailscale_peer_identity(name, ip, tailscale_data)
+        if is_local_link_member(name, ip, peer, tailscale_data, local_ips):
+            return None
         target = tailscale_probe_target(peer)
         if peer and peer.get("Online") is False:
             ping = {"ok": False, "stdout": "", "stderr": "Tailscale peer is offline", "status": 1}
         elif not peer or not target:
             ping = {"ok": False, "stdout": "", "stderr": "Tailscale peer mapping unavailable", "status": 1}
         else:
-            ping = run_command(["tailscale", "ping", "--c", "8", "--timeout=1s", target], timeout=12)
+            ping = run_command(
+                ["tailscale", "ping", "--c", str(probe_count), "--until-direct=false", "--timeout=1s", target],
+                timeout=20,
+            )
         output = "\n".join(item for item in [ping["stdout"], ping["stderr"]] if item)
         loss = None
         min_ms = avg_ms = max_ms = jitter_ms = None
 
-        tailnet_latencies = [float(value) for value in re.findall(r"\bin\s+([0-9.]+)\s*ms\b", output, re.I)]
+        durations = re.findall(
+            r"(?m)^pong from .+?\bin\s+([0-9]+(?:\.[0-9]+)?)(ns|µs|us|ms|s)\s*$",
+            output,
+        )
+        unit_ms = {"ns": 0.000001, "µs": 0.001, "us": 0.001, "ms": 1, "s": 1000}
+        tailnet_latencies = [float(value) * unit_ms[unit] for value, unit in durations]
         if tailnet_latencies:
-            loss = 0.0
+            loss = 100.0 * (probe_count - min(len(tailnet_latencies), probe_count)) / probe_count
             min_ms = min(tailnet_latencies)
             avg_ms = sum(tailnet_latencies) / len(tailnet_latencies)
             max_ms = max(tailnet_latencies)
@@ -815,32 +837,36 @@ def measure_link_quality(members, local_ips, measured_at, tailscale_data=None, c
             quality = "loss"
 
         if tailnet_latencies:
-            if jitter_ms is not None and jitter_ms > 20:
+            if loss > 0:
+                quality = "loss"
+            elif jitter_ms is not None and jitter_ms > 20:
                 quality = "jittery"
             elif avg_ms is not None and avg_ms > 150:
                 quality = "slow"
             else:
                 quality = "good"
 
-        results.append(
-            {
-                "nodeid": member.get("nodeid"),
-                "ip": ip,
-                "hostname": name,
-                "tailscaleIp": (peer or {}).get("TailscaleIPs", [None])[0],
-                "probeTarget": target,
-                "status": "offline" if peer and peer.get("Online") is False else (member.get("status") or "unknown"),
-                "quality": quality,
-                "packetLossPercent": loss,
-                "minMs": min_ms,
-                "avgMs": avg_ms,
-                "maxMs": max_ms,
-                "jitterMs": jitter_ms,
-                "lastUpdatedAt": measured_at,
-                "raw": output,
-            }
-        )
-    return results
+        return {
+            "nodeid": member.get("nodeid"),
+            "ip": ip,
+            "hostname": name,
+            "tailscaleIp": ((peer or {}).get("TailscaleIPs") or [None])[0],
+            "probeTarget": target,
+            "status": "offline" if peer and peer.get("Online") is False else (member.get("status") or "unknown"),
+            "quality": quality,
+            "packetLossPercent": loss,
+            "minMs": min_ms,
+            "avgMs": avg_ms,
+            "maxMs": max_ms,
+            "jitterMs": jitter_ms,
+            "lastUpdatedAt": measured_at,
+            "raw": output,
+        }
+
+    if not members:
+        return []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(members), 16)) as executor:
+        return [result for result in executor.map(measure, members) if result is not None]
 
 
 def collect_corosync_members():
@@ -1128,6 +1154,7 @@ def collect_link_quality():
     local_ips = set(run_command(["tailscale", "ip", "-4"])["stdout"].splitlines())
     tailscale = run_command(["tailscale", "status", "--json"])
     peer_names = {}
+    tailscale_data = {}
     if tailscale["stdout"]:
         try:
             tailscale_data = json.loads(tailscale["stdout"])
@@ -1164,7 +1191,9 @@ def collect_link_quality():
             )
             del samples[:-LINK_QUALITY_HISTORY_LIMIT]
     for member in member_health:
-        if member.get("active") or member.get("nodeid") in measured_nodeids or member.get("ip") in local_ips:
+        peer = tailscale_peer_identity(member.get("name"), member.get("ip"), tailscale_data)
+        if (member.get("active") or member.get("nodeid") in measured_nodeids
+                or is_local_link_member(member.get("name"), member.get("ip"), peer, tailscale_data, local_ips)):
             continue
         LINK_QUALITY_CACHE["links"].append(
             {
