@@ -408,6 +408,11 @@ If planning to run `tailmox.sh` many times in a short period, it is recommended 
 
 To deploy fresh Proxmox hosts within an existing Proxmox environment and to perform quicker testing of Tailmox, [read more here](test-env/README.md).
 
+CodeQL scans Python and JavaScript on pushes to `dev` and pull requests targeting
+`dev`. Results appear in GitHub's code scanning alerts; Bash scripts are not
+covered by CodeQL. Manual runs become available when the workflow also exists
+on the repository's default branch.
+
 ---
 
 ### 🤓 The Scripts 🤓
