@@ -747,42 +747,89 @@ def parse_corosync_members(output):
     return members
 
 
-def measure_link_quality(members, local_ips, measured_at):
+def tailscale_peer_identity(name, ip, tailscale_data):
+    if not tailscale_data:
+        return None
+
+    candidates = {str(value).strip().lower().rstrip(".") for value in (name, ip) if value}
+    peers = [tailscale_data.get("Self", {})] + list(tailscale_data.get("Peer", {}).values())
+    for peer in peers:
+        host_name = str(peer.get("HostName") or "").strip().lower().rstrip(".")
+        dns_name = str(peer.get("DNSName") or "").strip().lower().rstrip(".")
+        dns_base = dns_name.split(".", 1)[0] if dns_name else ""
+        ips = {str(value).strip() for value in peer.get("TailscaleIPs", [])}
+        if candidates & ({host_name, dns_name, dns_base, *ips}):
+            return peer
+    return None
+
+
+def tailscale_probe_target(peer):
+    if not peer:
+        return ""
+    dns_name = str(peer.get("DNSName") or "").strip().rstrip(".")
+    if dns_name:
+        return dns_name
+    host_name = str(peer.get("HostName") or "").strip().rstrip(".")
+    if host_name:
+        return host_name
+    ips = peer.get("TailscaleIPs") or []
+    return str(ips[0]).strip() if ips else ""
+
+
+def measure_link_quality(members, local_ips, measured_at, tailscale_data=None, configured_nodes=None):
     results = []
+    configured_by_nodeid = {str(node.get("nodeid")): node for node in (configured_nodes or [])}
     for member in members:
         ip = member.get("ip")
         if not ip or ip in local_ips:
             continue
 
-        ping = run_command(["ping", "-c", "8", "-i", "0.2", "-W", "1", ip], timeout=5)
+        configured = configured_by_nodeid.get(str(member.get("nodeid")), {})
+        name = configured.get("name") or member.get("name") or ""
+        peer = tailscale_peer_identity(name, ip, tailscale_data)
+        target = tailscale_probe_target(peer)
+        if peer and peer.get("Online") is False:
+            ping = {"ok": False, "stdout": "", "stderr": "Tailscale peer is offline", "status": 1}
+        elif not peer or not target:
+            ping = {"ok": False, "stdout": "", "stderr": "Tailscale peer mapping unavailable", "status": 1}
+        else:
+            ping = run_command(["tailscale", "ping", "--c", "8", "--timeout=1s", target], timeout=12)
         output = "\n".join(item for item in [ping["stdout"], ping["stderr"]] if item)
         loss = None
         min_ms = avg_ms = max_ms = jitter_ms = None
 
-        loss_match = re.search(r"([0-9.]+)% packet loss", output)
-        if loss_match:
-            loss = float(loss_match.group(1))
-
-        rtt_match = re.search(r"(?:rtt|round-trip) min/avg/max/(?:mdev|stddev) = ([0-9.]+)/([0-9.]+)/([0-9.]+)/([0-9.]+)", output)
-        if rtt_match:
-            min_ms, avg_ms, max_ms, jitter_ms = [float(value) for value in rtt_match.groups()]
-
-        if loss is None:
+        tailnet_latencies = [float(value) for value in re.findall(r"\bin\s+([0-9.]+)\s*ms\b", output, re.I)]
+        if tailnet_latencies:
+            loss = 0.0
+            min_ms = min(tailnet_latencies)
+            avg_ms = sum(tailnet_latencies) / len(tailnet_latencies)
+            max_ms = max(tailnet_latencies)
+            jitter_ms = max_ms - min_ms
+        elif peer and peer.get("Online") is False:
+            loss = 100.0
             quality = "unknown"
-        elif loss > 0:
-            quality = "loss"
-        elif jitter_ms is not None and jitter_ms > 20:
-            quality = "jittery"
-        elif avg_ms is not None and avg_ms > 150:
-            quality = "slow"
+        elif not peer or not target:
+            quality = "unknown"
         else:
-            quality = "good"
+            loss = 100.0
+            quality = "loss"
+
+        if tailnet_latencies:
+            if jitter_ms is not None and jitter_ms > 20:
+                quality = "jittery"
+            elif avg_ms is not None and avg_ms > 150:
+                quality = "slow"
+            else:
+                quality = "good"
 
         results.append(
             {
                 "nodeid": member.get("nodeid"),
                 "ip": ip,
-                "status": member.get("status"),
+                "hostname": name,
+                "tailscaleIp": (peer or {}).get("TailscaleIPs", [None])[0],
+                "probeTarget": target,
+                "status": "offline" if peer and peer.get("Online") is False else (member.get("status") or "unknown"),
                 "quality": quality,
                 "packetLossPercent": loss,
                 "minMs": min_ms,
@@ -806,18 +853,40 @@ def collect_configured_nodes():
     return parse_configured_nodes(nodes["stdout"]) if nodes["stdout"] else []
 
 
-def collect_webserver_health(configured_nodes):
+def collect_webserver_health(configured_nodes, tailscale_data=None):
     def check(node):
-        host = node.get("ring0_addr")
+        name = node.get("name") or ""
+        ring_address = node.get("ring0_addr")
+        peer = tailscale_peer_identity(name, ring_address, tailscale_data)
+        local_ips = set()
+        self_peer = {}
+        if tailscale_data:
+            self_peer = tailscale_data.get("Self") or {}
+            local_ips = {str(ip).strip() for ip in self_peer.get("TailscaleIPs", [])}
+        is_local = (
+            ring_address in local_ips
+            or peer is self_peer
+            or str(socket.gethostname()).strip().lower().rstrip(".").split(".", 1)[0]
+            == name.strip().lower().rstrip(".").split(".", 1)[0]
+        )
+        if is_local:
+            host = "127.0.0.1"
+        elif peer:
+            host = tailscale_probe_target(peer)
+        else:
+            host = ""
         result = {
             "nodeid": node.get("nodeid"),
-            "name": node.get("name") or host or "unknown host",
-            "host": host or "",
+            "name": name or host or "unknown host",
+            "host": host,
             "port": WEBSERVER_PORT,
             "running": False,
         }
+        if not is_local and peer and peer.get("Online") is False:
+            result["detail"] = "Tailscale peer is offline"
+            return result
         if not host:
-            result["detail"] = "Tailmox address is missing"
+            result["detail"] = "Tailscale peer mapping is missing"
             return result
         try:
             connection = socket.create_connection(
@@ -1068,7 +1137,13 @@ def collect_link_quality():
         except json.JSONDecodeError:
             peer_names = {}
     LINK_QUALITY_CACHE["generatedAt"] = now
-    LINK_QUALITY_CACHE["links"] = measure_link_quality(corosync_members, local_ips, now)
+    LINK_QUALITY_CACHE["links"] = measure_link_quality(
+        corosync_members,
+        local_ips,
+        now,
+        tailscale_data,
+        configured_nodes,
+    )
     measured_nodeids = {link.get("nodeid") for link in LINK_QUALITY_CACHE["links"]}
     for link in LINK_QUALITY_CACHE["links"]:
         health = next((member for member in member_health if member.get("nodeid") == link.get("nodeid")), {})
@@ -1334,16 +1409,15 @@ def collect_status():
     corosync_members = collect_corosync_members()
     configured_nodes = collect_configured_nodes()
     member_health = corosync_member_health(configured_nodes, corosync_members, quorum_nodes)
-    tailmox_state = collect_tailmox_state(configured_nodes)
-    webservers = collect_webserver_health(configured_nodes)
-    influx = collect_influx_health()
-
     tailscale_data = {}
     if tailscale["stdout"]:
         try:
             tailscale_data = json.loads(tailscale["stdout"])
         except json.JSONDecodeError:
             tailscale_data = {}
+    tailmox_state = collect_tailmox_state(configured_nodes)
+    webservers = collect_webserver_health(configured_nodes, tailscale_data)
+    influx = collect_influx_health()
 
     expected_votes = pvecm_fields.get("expected_votes")
     total_votes = pvecm_fields.get("total_votes")
@@ -1879,6 +1953,19 @@ const apiPrefix=(window.location.pathname==="/monitor/health"||window.location.p
 async function load(){try{const [sr,lr]=await Promise.all([fetch(`${apiPrefix}/api/status`,{cache:"no-store"}),fetch(`${apiPrefix}/api/link-quality`,{cache:"no-store"})]),data=await sr.json(),links=await lr.json();if(!sr.ok)throw Error(data.error||"Unable to read cluster status.");issues.replaceChildren();if(data.services?.corosync?.active)add("Corosync is online","The cluster communication service is active.","pass");else add("Corosync is offline","The cluster communication service is not active.","bad");if(data.services?.pveCluster?.active)add("Proxmox cluster service is online","The pve-cluster service is active.","pass");else add("Proxmox cluster service is offline","The pve-cluster service is not active.","bad");if(data.influxdb?.enabled){if(data.influxdb?.online)add("InfluxDB is online",data.influxdb.detail||"The configured InfluxDB health endpoint responded.","pass");else add("InfluxDB is offline",data.influxdb.detail||"The configured InfluxDB health endpoint did not respond.","bad")}const offline=data.corosync?.offlineMembers||[];if(offline.length)add(`${offline.length} host${offline.length===1?" is":"s are"} offline`,offline.map(m=>m.name||m.ip||`node ${m.nodeid}`).join(", "),data.cluster?.quorate!=="Yes"?"bad":"warn");else add("All cluster hosts are online",`${data.corosync?.members?.length||0} configured host${data.corosync?.members?.length===1?" is":"s are"} active.`,"pass");const missingWebservers=data.webservers?.offlineHosts||[];if(missingWebservers.length)add(`${missingWebservers.length} host${missingWebservers.length===1?" is":"s are"} not running the port ${data.webservers?.port||8088} webserver`,missingWebservers.map(host=>host.name||host.host||`node ${host.nodeid}`).join(", "),"bad");else add("Tailmox webservers are online",`${data.webservers?.hosts?.length||0} configured host${data.webservers?.hosts?.length===1?" is":"s are"} accepting connections on port ${data.webservers?.port||8088}.`,"pass");if(data.cluster?.quorate==="Yes")add("Cluster has quorum","Cluster operations can proceed safely.","pass");else add("Cluster has no quorum","Cluster operations may be unsafe until quorum is restored.","bad");for(const link of(links.links||[])){const peer=link.hostname||link.ip||"peer";if(link.quality==="loss")add(`Packet loss to ${peer}`,`${link.packetLossPercent??"unknown"}% packet loss.`);else if(link.quality==="jittery")add(`High jitter to ${peer}`,`${(link.jitterMs??0).toFixed(1)} ms jitter.`);else if(link.quality==="slow")add(`High latency to ${peer}`,`${(link.avgMs??0).toFixed(1)} ms average latency.`);else if(link.quality==="unknown")add(`Link quality unavailable for ${peer}`,"The peer could not be measured.","bad");else add(`Link to ${peer} is healthy`,`${(link.avgMs??0).toFixed(1)} ms average latency with no packet loss.`,"pass")}const attention=issues.querySelector(".check:not(.pass)"),failure=issues.querySelector(".check.bad");overall.textContent=attention?"Needs attention":"Healthy";overall.className=`pill ${failure?"bad":attention?"warn":"good"}`;document.getElementById("updated").textContent=`${data.hostname||"Host"} · updated ${new Date(data.generatedAt*1000).toLocaleString()}`}catch(error){issues.replaceChildren();add("Health check unavailable",error.message,"bad");overall.textContent="Unavailable";overall.className="pill bad"}}load();setInterval(load,30000);
 </script></body></html>
 """
+HEALTH_HTML = HEALTH_HTML.replace(
+    "${missingWebservers.length} host${missingWebservers.length===1?\" is\":\"s are\"} not running the port ${data.webservers?.port||8088} webserver",
+    "${missingWebservers.length} Tailmox Tailnet endpoint${missingWebservers.length===1?\" is\":\"s are\"} unavailable",
+).replace(
+    "missingWebservers.map(host=>host.name||host.host||`node ${host.nodeid}`).join(\", \")",
+    "missingWebservers.map(host=>`${host.name||`node ${host.nodeid}`}: ${host.detail||\"offline or unmapped\"}`).join(\", \")",
+).replace(
+    'add("Tailmox webservers are online"',
+    'add("Tailmox Tailnet endpoints are online"',
+).replace(
+    "else add(`Link to ${peer} is healthy`,`${(link.avgMs??0).toFixed(1)} ms average latency with no packet loss.`",
+    "else if(link.quality===\\\"offline\\\")add(`Tailnet peer ${peer} is offline`,\"The Tailscale peer is offline.\",\"bad\");else add(`Tailnet link to ${peer} is healthy`,`${(link.avgMs??0).toFixed(1)} ms Tailnet latency with no packet loss.`",
+)
 
 INDEX_HTML = """<!doctype html>
 <html lang="en">
@@ -1991,11 +2078,11 @@ INDEX_HTML = """<!doctype html>
       <div class="panel wide"><h2>Quorum Nodes</h2><table><thead><tr><th>Node</th><th>ID</th><th>Votes</th><th>Local</th></tr></thead><tbody id="quorumNodes"></tbody></table></div>
       <div class="panel full"><h2>Global MTU by Host (last hour)</h2><div class="muted" id="mtuDetail"></div><svg class="chart" id="mtuChart" viewBox="0 0 900 220" role="img" aria-label="Global MTU by host over the last hour"><circle class="chart-loading-track" cx="450" cy="110" r="17"></circle><circle class="chart-loading-indicator" cx="450" cy="110" r="17" pathLength="100"></circle></svg><div class="legend" id="mtuLegend"></div></div>
       <div class="panel full"><h2>Cluster Members by Host (last hour)</h2><div class="muted" id="memberCountDetail"></div><svg class="chart" id="memberCountChart" viewBox="0 0 900 220" role="img" aria-label="Cluster members reported by each host over the last hour"><circle class="chart-loading-track" cx="450" cy="110" r="17"></circle><circle class="chart-loading-indicator" cx="450" cy="110" r="17" pathLength="100"></circle></svg><div class="legend" id="memberCountLegend"></div></div>
-      <div class="panel full"><h2>Link Quality (last hour)</h2><div class="muted" id="linkQualityGraphDetail"></div><svg class="chart" id="linkQualityChart" viewBox="0 0 900 220" role="img" aria-label="Link quality over the last hour"><circle class="chart-loading-track" cx="450" cy="110" r="17"></circle><circle class="chart-loading-indicator" cx="450" cy="110" r="17" pathLength="100"></circle></svg><div class="legend" id="linkQualityLegend"></div></div>
+      <div class="panel full"><h2>Tailnet Link Latency (last hour)</h2><div class="muted" id="linkQualityGraphDetail"></div><svg class="chart" id="linkQualityChart" viewBox="0 0 900 220" role="img" aria-label="Tailnet link latency over the last hour"><circle class="chart-loading-track" cx="450" cy="110" r="17"></circle><circle class="chart-loading-indicator" cx="450" cy="110" r="17" pathLength="100"></circle></svg><div class="legend" id="linkQualityLegend"></div></div>
       <div class="panel full"><h2>Corosync Knet Latency and Jitter (last hour, microseconds)</h2><div class="muted" id="cmapLatencyDetail"></div><svg class="chart" id="cmapLatencyChart" viewBox="0 0 900 220" role="img" aria-label="Corosync Knet average latency over the last hour in microseconds"><circle class="chart-loading-track" cx="450" cy="110" r="17"></circle><circle class="chart-loading-indicator" cx="450" cy="110" r="17" pathLength="100"></circle></svg><div class="legend" id="cmapLatencyLegend"></div></div>
       <div class="panel full"><h2>Corosync Knet Packets and Errors (last hour, count per minute)</h2><div class="muted" id="cmapPacketDetail"></div><svg class="chart" id="cmapPacketChart" viewBox="0 0 900 220" role="img" aria-label="Corosync Knet packet and error count per minute over the last hour"><circle class="chart-loading-track" cx="450" cy="110" r="17"></circle><circle class="chart-loading-indicator" cx="450" cy="110" r="17" pathLength="100"></circle></svg><div class="legend" id="cmapPacketLegend"></div></div>
       <div class="panel full"><h2>Tailmox Test Latency (last hour)</h2><div class="muted" id="testHistoryDetail"></div><svg class="chart" id="testHistoryChart" viewBox="0 0 900 220" role="img" aria-label="Tailmox test latency over the last hour"><circle class="chart-loading-track" cx="450" cy="110" r="17"></circle><circle class="chart-loading-indicator" cx="450" cy="110" r="17" pathLength="100"></circle></svg><div class="legend" id="testHistoryLegend"></div></div>
-      <div class="panel full"><h2>Corosync Link Quality</h2><table class="link-quality-table"><thead><tr><th>Hostname</th><th>Peer IP</th><th>Status</th><th>Loss</th><th>Avg</th><th>Max</th><th>Jitter</th><th>Quality</th><th>Last updated</th></tr></thead><tbody id="linkQuality"></tbody></table></div>
+      <div class="panel full"><h2>Tailnet Link Quality</h2><table class="link-quality-table"><thead><tr><th>Hostname</th><th>Corosync IP</th><th>Tailscale IP</th><th>Status</th><th>Loss</th><th>Avg</th><th>Max</th><th>Jitter</th><th>Quality</th><th>Last updated</th></tr></thead><tbody id="linkQuality"></tbody></table></div>
       <div class="panel full"><h2>Recent Corosync Logs</h2><pre id="logs">Loading...</pre></div>
       <div class="panel full"><h2>Raw Cluster Status</h2><pre id="raw"></pre></div>
     </section>
@@ -2107,7 +2194,7 @@ INDEX_HTML = """<!doctype html>
       attachChartTooltips(chart);
     };
     const renderLinkQuality = links => {
-      document.getElementById("linkQuality").innerHTML = (links || []).map(link => `<tr><td>${escapeHtml(link.hostname || "unknown")}</td><td>${escapeHtml(link.ip || "")}</td><td><span class="tag ${link.status === "offline" ? "offline" : "joined"}">${escapeHtml(link.status || "unknown")}</span></td><td>${metricCell(link.packetLossPercent, percent(link.packetLossPercent), 0.1, 1)}</td><td>${metricCell(link.avgMs, ms(link.avgMs), 50, 150)}</td><td>${metricCell(link.maxMs, ms(link.maxMs), 100, 250)}</td><td>${metricCell(link.jitterMs, ms(link.jitterMs), 10, 20)}</td><td><span class="tag ${escapeHtml(link.quality || "unknown")}">${escapeHtml(link.quality || "unknown")}</span></td><td>${localTime(link.lastUpdatedAt)}</td></tr>`).join("") || "<tr><td colspan='9'>No remote corosync links measured</td></tr>";
+      document.getElementById("linkQuality").innerHTML = (links || []).map(link => `<tr><td>${escapeHtml(link.hostname || "unknown")}</td><td>${escapeHtml(link.ip || "")}</td><td>${escapeHtml(link.tailscaleIp || "unmapped")}</td><td><span class="tag ${link.status === "offline" ? "offline" : "joined"}">${escapeHtml(link.status || "unknown")}</span></td><td>${metricCell(link.packetLossPercent, percent(link.packetLossPercent), 0.1, 1)}</td><td>${metricCell(link.avgMs, ms(link.avgMs), 50, 150)}</td><td>${metricCell(link.maxMs, ms(link.maxMs), 100, 250)}</td><td>${metricCell(link.jitterMs, ms(link.jitterMs), 10, 20)}</td><td><span class="tag ${escapeHtml(link.quality || "unknown")}">${escapeHtml(link.quality || "unknown")}</span></td><td>${localTime(link.lastUpdatedAt)}</td></tr>`).join("") || "<tr><td colspan='10'>No Tailnet peers mapped to remote cluster nodes</td></tr>";
     };
     const memberSampleColor = sample => {
       if (sample.quorate === false) return "#ef4444";
@@ -2426,7 +2513,7 @@ INDEX_HTML = """<!doctype html>
       text("raw", data.corosync.rawStatus || "No pvecm status output available.");
     }
     async function refreshLinkQuality() {
-      document.getElementById("linkQuality").innerHTML = "<tr><td colspan='9'><span class='loading'><span class='spinner'></span>Measuring corosync link quality...</span></td></tr>";
+      document.getElementById("linkQuality").innerHTML = "<tr><td colspan='10'><span class='loading'><span class='spinner'></span>Measuring Tailnet link quality...</span></td></tr>";
       const response = await fetch(`${apiPrefix}/api/link-quality`, { cache: "no-store" });
       const data = await response.json();
       renderLinkQuality(data.links);

@@ -161,7 +161,7 @@ function renderLinkTopology(series, currentLinks, monitorHostname) {
   });
 
   const description = svgNode("desc", {id: "link-topology-description"}, "Current host-to-host latency measurements.");
-  chart.replaceChildren(svgNode("title", {id: "link-topology-title"}, "Corosync link topology"), description);
+  chart.replaceChildren(svgNode("title", {id: "link-topology-title"}, "Tailnet link topology"), description);
   const nodeNames = [...nodes].sort((a, b) => a.localeCompare(b));
   if (nodeNames.length < 2) {
     chart.append(svgNode("text", {x: 450, y: 250, class: "empty", "text-anchor": "middle"}, "Waiting for host-to-host measurements…"));
@@ -226,7 +226,7 @@ function renderLinkTopology(series, currentLinks, monitorHostname) {
     );
     chart.append(group);
   });
-  description.textContent = `${nodeNames.length} hosts, ${measuredEdgeCount} measured Corosync links, and ${edges.size - measuredEdgeCount} links without a recent measurement. Edge labels show the higher directional average latency.`;
+  description.textContent = `${nodeNames.length} hosts, ${measuredEdgeCount} measured Tailnet links, and ${edges.size - measuredEdgeCount} links without a recent measurement. Edge labels show the higher directional Tailscale average latency.`;
 }
 
 function linkTone(value) {
