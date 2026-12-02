@@ -8,13 +8,13 @@
 ###
 ###
 ### Usage:
-###   ./revert_test_vms.sh [--api-key <TAILSCALE_API_KEY>]
+###   ./revert-test-vms.sh [--delete-tailscale-devices] <VM_ID_1> [VM_ID_2] ...
 ###
 ### Parameters:
-###   --api-key <TAILSCALE_API_KEY>   (Optional) Tailscale API key used to delete devices tagged with "tailmox".
+###   --delete-tailscale-devices   (Optional) Prompt for a Tailscale API key and delete devices tagged with "tailmox".
 ###
 ### Example:
-###   ./revert_test_vms.sh --api-key tskey-xxxxxxxxxxxxxxxxxxxxxx
+###   ./revert-test-vms.sh --delete-tailscale-devices 100
 ###
 
 # Source color definitions
@@ -22,23 +22,18 @@ source "$(dirname "${BASH_SOURCE[0]}")/.colors.sh"
 
 # Initialize the optional variable
 TAILSCALE_API_KEY=""
+DELETE_TAILSCALE_DEVICES=false
 VM_IDS=()
 
 # --- 1. Argument Parsing Loop ---
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --api-key)
-            # Check if the next argument (the actual key) exists
-            if [[ -n "$2" && "$2" != --* ]]; then
-                TAILSCALE_API_KEY="$2"
-                shift 2 # Consume the flag (--api-key) AND its value (the key)
-            else
-                echo "Error: --api-key requires a value." >&2
-                exit 1
-            fi
+        --delete-tailscale-devices)
+            DELETE_TAILSCALE_DEVICES=true
+            shift
             ;;
         -h|--help)
-            echo "Usage: $0 [--api-key <KEY>] <VM_ID_1> [VM_ID_2] ..."
+            echo "Usage: $0 [--delete-tailscale-devices] <VM_ID_1> [VM_ID_2] ..."
             exit 0
             ;;
         -*)
@@ -57,19 +52,29 @@ done
 if [ ${#VM_IDS[@]} -eq 0 ]; then
     # Output the error message to standard error (>&2)
     echo "Error: You must specify at least one VM ID." >&2
-    echo "Usage: $0 [--api-key <KEY>] <VM_ID_1> [VM_ID_2] ..." >&2
+    echo "Usage: $0 [--delete-tailscale-devices] <VM_ID_1> [VM_ID_2] ..." >&2
     # Exit with a non-zero status code (1) to signal an error
     exit 1
 fi
 
-# Allow passing Tailscale API key as a parameter
-# while [[ "$#" -gt 0 ]]; do
-#    case $1 in
-#        --api-key) TAILSCALE_API_KEY="$2"; echo "Using API key for Tailscale..."; shift; ;;
-#        *) echo "Unknown parameter: $1"; exit 1 ;;
-#    esac
-#    shift
-# done
+if [[ "$DELETE_TAILSCALE_DEVICES" == true ]]; then
+    if [[ ! -t 0 ]]; then
+        echo "Error: --delete-tailscale-devices requires interactive standard input." >&2
+        exit 1
+    fi
+
+    if ! IFS= read -r -s -p "Enter Tailscale API key (input hidden): " TAILSCALE_API_KEY; then
+        printf "\n" >&2
+        echo "Error: Failed to read Tailscale API key." >&2
+        exit 1
+    fi
+    printf "\n" >&2
+
+    if [[ -z "$TAILSCALE_API_KEY" ]]; then
+        echo "Error: Tailscale API key cannot be empty." >&2
+        exit 1
+    fi
+fi
 
 # Function to delete all Tailscale devices with the tag "tailmox"
 function delete_tailscale_tagged_devices() {
@@ -83,7 +88,7 @@ function delete_tailscale_tagged_devices() {
     # Get all devices with the tag "tailmox"
     local devices_json
     local http_code
-    devices_json=$(curl -s -w "%{http_code}" -u "$TAILSCALE_API_KEY:" \
+    devices_json=$(tailscale_curl -s -w "%{http_code}" \
         "https://api.tailscale.com/api/v2/tailnet/-/devices")
     http_code="${devices_json: -3}"
     devices_json="${devices_json:0:${#devices_json}-3}"
@@ -110,11 +115,18 @@ function delete_tailscale_tagged_devices() {
     # Delete each device
     while read -r id name; do
         echo -e "${BLUE}Deleting device $name...${RESET}"
-        curl -s -X DELETE -u "$TAILSCALE_API_KEY:" \
+        tailscale_curl -s -X DELETE \
             "https://api.tailscale.com/api/v2/device/$id" > /dev/null
     done <<< "$device_info"
 
     echo -e "${GREEN}All tagged Tailscale devices deleted.${RESET}"
+}
+
+function tailscale_curl() {
+    local escaped_api_key="$TAILSCALE_API_KEY"
+    escaped_api_key=${escaped_api_key//\\/\\\\}
+    escaped_api_key=${escaped_api_key//\"/\\\"}
+    printf 'user = "%s:"\n' "$escaped_api_key" | curl --config - "$@"
 }
 
 # Function to stop a single VM
