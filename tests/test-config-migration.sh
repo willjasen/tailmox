@@ -21,7 +21,7 @@ import os
 import pathlib
 import runpy
 
-module = runpy.run_path(os.path.join(os.environ["ROOT_DIR"], "tailmox-monitor.py"))
+module = runpy.run_path(os.path.join(os.environ["ROOT_DIR"], "python", "tailmox-monitor.py"))
 legacy_path = pathlib.Path(os.environ["TEST_DIR"]) / "tailmox.conf"
 
 # Existing installations keep exporting from plaintext until activation.
