@@ -11,17 +11,18 @@
 ###   ./revert-test-vms.sh [--delete-tailscale-devices] <VM_ID_1> [VM_ID_2] ...
 ###
 ### Parameters:
-###   --delete-tailscale-devices   (Optional) Prompt for a Tailscale API key and delete devices tagged with "tailmox".
+###   --delete-tailscale-devices   Prompt for a Tailscale API key and delete devices tagged with "tailmox".
 ###
 ### Example:
 ###   ./revert-test-vms.sh --delete-tailscale-devices 100
 ###
 
-# Source color definitions
-source "$(dirname "${BASH_SOURCE[0]}")/.colors.sh"
+# Do not trace arguments or credentials when invoked with bash -x.
+set +x
 
-# Initialize the optional variable
-TAILSCALE_API_KEY=""
+# Source color definitions
+source "$(dirname "${BASH_SOURCE[0]}")/../.colors.sh"
+
 DELETE_TAILSCALE_DEVICES=false
 VM_IDS=()
 
@@ -33,15 +34,18 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         -h|--help)
-            echo "Usage: $0 [--delete-tailscale-devices] <VM_ID_1> [VM_ID_2] ..."
+            printf 'Usage: %s [--delete-tailscale-devices] <VM_ID_1> [VM_ID_2] ...\n' "$0"
             exit 0
             ;;
         -*)
-            echo "Error: Unknown option '$1'" >&2
+            printf 'Error: Unknown option. See --help for usage.\n' >&2
             exit 1
             ;;
         *)
-            # This handles the remaining positional arguments (VM IDs)
+            if [[ ! "$1" =~ ^[0-9]+$ ]]; then
+                printf 'Error: VM IDs must be numeric.\n' >&2
+                exit 1
+            fi
             VM_IDS+=("$1")
             shift 1 # Consume the argument
             ;;
@@ -52,44 +56,48 @@ done
 if [ ${#VM_IDS[@]} -eq 0 ]; then
     # Output the error message to standard error (>&2)
     echo "Error: You must specify at least one VM ID." >&2
-    echo "Usage: $0 [--delete-tailscale-devices] <VM_ID_1> [VM_ID_2] ..." >&2
+    printf 'Usage: %s [--delete-tailscale-devices] <VM_ID_1> [VM_ID_2] ...\n' "$0" >&2
     # Exit with a non-zero status code (1) to signal an error
     exit 1
 fi
 
 if [[ "$DELETE_TAILSCALE_DEVICES" == true ]]; then
+    set +a
+    unset tailscale_api_key
     if [[ ! -t 0 ]]; then
-        echo "Error: --delete-tailscale-devices requires interactive standard input." >&2
+        printf 'Error: --delete-tailscale-devices requires interactive standard input.\n' >&2
         exit 1
     fi
-
-    if ! IFS= read -r -s -p "Enter Tailscale API key (input hidden): " TAILSCALE_API_KEY; then
-        printf "\n" >&2
-        echo "Error: Failed to read Tailscale API key." >&2
+    if ! IFS= read -r -s -p 'Enter Tailscale API key (input hidden): ' tailscale_api_key; then
+        printf '\nError: Failed to read Tailscale API key.\n' >&2
         exit 1
     fi
-    printf "\n" >&2
-
-    if [[ -z "$TAILSCALE_API_KEY" ]]; then
-        echo "Error: Tailscale API key cannot be empty." >&2
+    printf '\n' >&2
+    if [[ -z "$tailscale_api_key" || "$tailscale_api_key" == *[[:cntrl:]:]* ]]; then
+        printf 'Error: Tailscale API key is empty or contains invalid characters.\n' >&2
         exit 1
     fi
+    # Escape the key for the quoted value in curl's config file syntax.
+    tailscale_api_key=${tailscale_api_key//\\/\\\\}
+    tailscale_api_key=${tailscale_api_key//\"/\\\"}
 fi
+
+function tailscale_curl() {
+    builtin printf 'user = "%s:"\n' "$tailscale_api_key" | curl -q --config - "$@"
+}
 
 # Function to delete all Tailscale devices with the tag "tailmox"
 function delete_tailscale_tagged_devices() {
-    if [ -z "$TAILSCALE_API_KEY" ]; then
-        echo -e "${RED}TAILSCALE_API_KEY is not set. Skipping Tailscale device deletion.${RESET}"
-        return 1
-    fi
-
     echo -e "${YELLOW}Deleting all Tailscale devices with tag 'tailmox'...${RESET}"
 
     # Get all devices with the tag "tailmox"
     local devices_json
     local http_code
-    devices_json=$(tailscale_curl -s -w "%{http_code}" \
-        "https://api.tailscale.com/api/v2/tailnet/-/devices")
+    if ! devices_json=$(tailscale_curl -s -w "%{http_code}" \
+        "https://api.tailscale.com/api/v2/tailnet/-/devices"); then
+        printf 'Error: Failed to fetch devices from Tailscale API.\n' >&2
+        return 1
+    fi
     http_code="${devices_json: -3}"
     devices_json="${devices_json:0:${#devices_json}-3}"
 
@@ -98,14 +106,17 @@ function delete_tailscale_tagged_devices() {
         return 1
     fi
 
-    if [ -z "$devices_json" ] || ! echo "$devices_json" | jq empty &>/dev/null; then
+    if [[ "$http_code" != 2[0-9][0-9] ]] || [[ -z "$devices_json" ]]; then
         echo -e "${RED}Failed to fetch devices from Tailscale API or received invalid response.${RESET}"
         return 1
     fi
 
     # Extract device IDs and names with the tag "tag:tailmox"
     local device_info
-    device_info=$(echo "$devices_json" | jq -r '.devices[] | select(.tags != null and (.tags[] == "tag:tailmox")) | "\(.id) \(.name)"')
+    if ! device_info=$(printf '%s\n' "$devices_json" | jq -r '.devices[] | select(.tags != null and (.tags[] == "tag:tailmox")) | "\(.id) \(.name)"'); then
+        printf 'Error: Invalid device response from Tailscale API.\n' >&2
+        return 1
+    fi
 
     if [ -z "$device_info" ]; then
         echo -e "${PURPLE}No devices found with tag 'tailmox'.${RESET}"
@@ -113,20 +124,18 @@ function delete_tailscale_tagged_devices() {
     fi
 
     # Delete each device
+    local id name failed=0
     while read -r id name; do
         echo -e "${BLUE}Deleting device $name...${RESET}"
-        tailscale_curl -s -X DELETE \
-            "https://api.tailscale.com/api/v2/device/$id" > /dev/null
+        if ! tailscale_curl -fs -X DELETE \
+            "https://api.tailscale.com/api/v2/device/$id" > /dev/null; then
+            printf 'Error: Failed to delete Tailscale device %s.\n' "$name" >&2
+            failed=1
+        fi
     done <<< "$device_info"
+    [[ "$failed" == 0 ]] || return 1
 
     echo -e "${GREEN}All tagged Tailscale devices deleted.${RESET}"
-}
-
-function tailscale_curl() {
-    local escaped_api_key="$TAILSCALE_API_KEY"
-    escaped_api_key=${escaped_api_key//\\/\\\\}
-    escaped_api_key=${escaped_api_key//\"/\\\"}
-    printf 'user = "%s:"\n' "$escaped_api_key" | curl --config - "$@"
 }
 
 # Function to stop a single VM
@@ -396,10 +405,18 @@ stop_vms "${VM_IDS[@]}"
 revert_vms_to_snapshot "${VM_IDS[@]}"
 
 # Delete all Tailscale hosts with tag "tailmox" before starting VMs
-delete_tailscale_tagged_devices
+cleanup_status=0
+if [[ "$DELETE_TAILSCALE_DEVICES" == true ]]; then
+    delete_tailscale_tagged_devices || cleanup_status=$?
+    unset tailscale_api_key
+fi
 
 # Start the VMs and wait until their guest agents are responsive
 start_vms "${VM_IDS[@]}"
 test_guest_agents "${VM_IDS[@]}"
+
+if [[ "$cleanup_status" != 0 ]]; then
+    exit "$cleanup_status"
+fi
 
 echo -e "${GREEN}The script has completed successfully!${RESET}"
