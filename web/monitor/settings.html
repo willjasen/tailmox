@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tailmox Identity &amp; InfluxDB Settings</title>
+  <style>
+:root { color-scheme: dark; --bg: #0b1020; --panel: #111827; --line: #334155; --text: #e5e7eb; --muted: #9ca3af; --accent: #38bdf8; --good: #22c55e; --bad: #ef4444; }
+body { margin: 0; font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: radial-gradient(circle at top left, rgba(56,189,248,0.18), transparent 34%), linear-gradient(135deg, #0b1020 0%, #111827 48%, #14213d 100%); color: var(--text); min-height: 100vh; }
+main { max-width: 860px; margin: 0 auto; padding: 28px; }
+header { display: flex; justify-content: space-between; align-items: center; gap: 20px; margin-bottom: 24px; }
+h1 { font-size: 30px; margin: 0 0 6px; color: #f8fafc; }
+h2 { font-size: 15px; margin: 0 0 14px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; }
+.muted { color: var(--muted); }
+.panel { position: relative; overflow: hidden; border: 1px solid rgba(148,163,184,0.28); border-radius: 8px; padding: 18px; background: linear-gradient(180deg, rgba(17,24,39,0.94), rgba(15,23,42,0.94)); box-shadow: 0 14px 34px rgba(0,0,0,0.24); }
+.panel::before { content: ""; position: absolute; inset: 0 0 auto; height: 4px; background: var(--accent); }
+form { display: grid; gap: 14px; }
+label { display: grid; gap: 7px; color: #bae6fd; font-size: 13px; font-weight: 700; }
+input { width: 100%; box-sizing: border-box; border: 1px solid rgba(148,163,184,0.34); border-radius: 8px; padding: 11px 12px; color: var(--text); background: rgba(2,6,23,0.42); font: inherit; }
+input:focus { outline: 2px solid rgba(56,189,248,0.34); border-color: var(--accent); }
+button, .button { display: inline-flex; align-items: center; justify-content: center; border: 1px solid rgba(56,189,248,0.42); border-radius: 8px; padding: 10px 14px; color: #e0f2fe; background: rgba(14,116,144,0.32); font: inherit; font-weight: 800; text-decoration: none; cursor: pointer; }
+.actions { display: flex; gap: 14px; align-items: end; flex-wrap: wrap; }
+.page-picker { display: grid; gap: 4px; color: var(--muted); font-size: 12px; font-weight: 700; }
+.page-picker select { min-width: 132px; border: 1px solid rgba(56,189,248,0.42); border-radius: 8px; padding: 9px 30px 9px 10px; color: #f8fafc; background: #0f172a; font: inherit; cursor: pointer; box-shadow: 0 4px 14px rgba(2,6,23,0.24); }
+.page-picker select:hover { border-color: rgba(56,189,248,0.72); background: #172033; }
+.page-picker select:focus { outline: 2px solid rgba(56,189,248,0.34); outline-offset: 2px; border-color: var(--accent); }
+.page-picker select option { color: #f8fafc; background: #0f172a; font-weight: 600; }
+.page-picker select option:checked { color: #ecfeff; background: #155e75; }
+.pill { display: inline-flex; align-items: center; gap: 7px; border: 1px solid rgba(148,163,184,0.32); border-radius: 999px; padding: 7px 12px; font-size: 13px; font-weight: 700; background: rgba(15,23,42,0.72); }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--bad); box-shadow: 0 0 18px var(--bad); }
+.ok { border-color: rgba(34,197,94,0.45); color: #bbf7d0; background: rgba(20,83,45,0.34); }
+.warn { border-color: rgba(245,158,11,0.5); color: #fde68a; background: rgba(120,53,15,0.34); }
+.ok .dot { background: var(--good); box-shadow: 0 0 18px var(--good); }
+.warn .dot { background: var(--warn); box-shadow: 0 0 18px var(--warn); }
+.message { min-height: 20px; color: var(--muted); }
+.ok { color: #bbf7d0; }
+.error { color: #fecdd3; }
+textarea { width: 100%; min-height: 92px; box-sizing: border-box; border: 1px solid rgba(148,163,184,0.34); border-radius: 8px; padding: 11px 12px; color: var(--text); background: rgba(2,6,23,0.42); font: 13px ui-monospace, monospace; }
+.security-grid { display: grid; gap: 12px; margin-bottom: 20px; }
+#identitySetup, #identityBackup { display: grid; gap: 12px; }
+#identitySetup[hidden], #identityBackup[hidden] { display: none; }
+.identity-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; padding: 12px; border: 1px solid rgba(34,197,94,0.35); border-radius: 8px; background: rgba(20,83,45,0.16); }
+.identity-detail { display: grid; gap: 4px; min-width: 0; }
+.identity-detail span:first-child { color: var(--muted); font-size: 11px; font-weight: 800; letter-spacing: 0.07em; text-transform: uppercase; }
+.identity-detail span:last-child { overflow-wrap: anywhere; }
+.identity-detail .recipient { font: 12px ui-monospace, monospace; }
+.identity-detail .public-key { white-space: pre-wrap; font: 11px/1.35 ui-monospace, monospace; }
+.proposal { border: 1px solid rgba(148,163,184,0.28); border-radius: 8px; padding: 12px; }
+.proposal-actions { display: flex; gap: 8px; margin-top: 10px; }
+
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>Tailmox Identity &amp; InfluxDB Settings</h1>
+        <div class="muted">Load the cluster age identity, approve host configuration, and configure monitor exports.</div>
+      </div>
+      <div class="actions">
+        <label class="page-picker">Page
+          <select id="pagePicker" aria-label="Tailmox page">
+          <option value="id">ID</option>
+          <option value="settings">Settings</option>
+          <option value="health">Health</option>
+          <option value="./">Monitor</option>
+          <option value="disable">Disable Tailmox</option>
+          </select>
+        </label>
+        <div class="pill" id="overall"><span class="dot"></span><span>Loading</span></div>
+      </div>
+    </header>
+    <section class="panel security-grid">
+      <h2>Encryption &amp; host signing</h2>
+      <div class="muted" id="securityStatus">Checking this host...</div>
+      <div class="identity-details" id="identityDetails" hidden>
+        <div class="identity-detail"><span>Identity</span><span id="identityType"></span></div>
+        <div class="identity-detail"><span>Loaded on</span><span id="identityHost"></span></div>
+        <div class="identity-detail"><span>Cluster match</span><span id="identityMatch"></span></div>
+        <div class="identity-detail"><span>Host signer</span><span id="identitySigner"></span></div>
+        <div class="identity-detail"><span>Fingerprint</span><span class="recipient" id="identityFingerprint"></span></div>
+        <div class="identity-detail"><span>Public signing key</span><span class="public-key" id="identitySigningPublicKey"></span></div>
+        <div class="identity-detail"><span>Public recipient</span><span class="recipient" id="identityRecipient"></span></div>
+      </div>
+      <div id="identitySetup">
+        <textarea id="ageIdentity" autocomplete="off" spellcheck="false" placeholder="AGE-SECRET-KEY-PQ-1..."></textarea>
+        <div class="actions">
+          <button type="button" id="createIdentity">Create Tailmox age identity</button>
+          <button type="button" id="addIdentity">Add existing identity</button>
+        </div>
+      </div>
+      <div id="identityBackup" hidden>
+        <label>Back up this private identity now<textarea id="generatedIdentity" readonly></textarea></label>
+        <div class="muted">It will not be displayed again after this page is closed or refreshed.</div>
+      </div>
+      <div class="message" id="securityMessage"></div>
+      <div id="proposals"></div>
+    </section>
+    <section class="panel">
+      <h2>Export Destination</h2>
+      <form id="influxForm">
+        <label>InfluxDB URL<input id="url" name="url" autocomplete="url" placeholder="https://influxdb.example.com"></label>
+        <label>Organization<input id="org" name="org" autocomplete="off"></label>
+        <label>Bucket<input id="bucket" name="bucket" autocomplete="off"></label>
+        <label>Token<input id="token" name="token" type="password" autocomplete="new-password" placeholder="Leave blank to keep the current token"></label>
+        <div class="actions">
+          <button type="submit">Save settings</button>
+          <span class="message" id="message"></span>
+        </div>
+      </form>
+    </section>
+  </main>
+  <script>
+    const csrfToken = "__CSRF_TOKEN__";
+    const apiPrefix = (window.location.pathname === "/monitor" || window.location.pathname.startsWith("/monitor/")) ? "/monitor" : (window.location.pathname === "/control" || window.location.pathname.startsWith("/control/") ? "/control" : "");
+    const pagePicker = document.getElementById("pagePicker");
+    const overall = document.getElementById("overall");
+    try {
+      const previousStatus = JSON.parse(localStorage.getItem("tailmox-overall-status") || "null");
+      if (previousStatus?.className && previousStatus?.label) {
+        overall.className = previousStatus.className;
+        overall.lastElementChild.textContent = previousStatus.label;
+      }
+    } catch { /* Ignore unavailable or malformed browser storage. */ }
+    const currentPage = window.location.pathname.endsWith("/id") ? "id" : window.location.pathname.endsWith("/settings") ? "settings" : "./";
+    pagePicker.value = currentPage;
+    pagePicker.addEventListener("change", event => {
+      const target = event.target.value.replace("./", "");
+      window.location.href = apiPrefix ? `${apiPrefix}/${target}` : event.target.value;
+    });
+    fetch(`${apiPrefix}/api/status`, { cache: "no-store" }).then(response => response.json()).then(data => {
+      const statusLabel = data.overall === "healthy" ? "Healthy" : "Needs attention";
+      overall.className = `pill ${data.overall === "healthy" ? "ok" : "warn"}`;
+      overall.lastElementChild.textContent = statusLabel;
+      localStorage.setItem("tailmox-overall-status", JSON.stringify({ className: overall.className, label: statusLabel }));
+    }).catch(() => {
+      // Preserve the last confirmed status while the page/API is unavailable.
+    });
+    const message = document.getElementById("message");
+    const securityMessage = document.getElementById("securityMessage");
+    const identityInput = document.getElementById("ageIdentity");
+    async function api(path, options = {}) {
+      const response = await fetch(`${apiPrefix}${path}`, {
+        cache: "no-store",
+        ...options,
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken, ...(options.headers || {}) },
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Tailmox request failed.");
+      return data;
+    }
+    async function loadSecurity() {
+      try {
+        const data = await api("/api/security");
+        const identity = data.identity;
+        const monitorOption = document.querySelector('#pagePicker option[value="./"]');
+        if (identity.configured && !monitorOption) {
+          document.getElementById("pagePicker").add(new Option("Monitor", "./"));
+        }
+        document.getElementById("securityStatus").textContent = identity.configured
+          ? `Tailmox age identity loaded${data.legacyConfiguration ? " · plaintext configuration migration pending" : ""}`
+          : `Create the cluster identity on the first host, or add the existing cluster identity here.${data.legacyConfiguration ? " Existing plaintext settings will remain active until the encrypted migration is approved." : ""}`;
+        const details = document.getElementById("identityDetails");
+        details.hidden = !identity.configured;
+        document.getElementById("identitySetup").hidden = Boolean(identity.configured);
+        if (identity.configured) {
+          document.getElementById("identityType").textContent = identity.postQuantum ? "Post-quantum ML-KEM-768 + X25519" : "Classic age identity";
+          document.getElementById("identityHost").textContent = identity.host;
+          document.getElementById("identityMatch").textContent = identity.matchesCluster ? "Verified" : "Not registered or does not match";
+          document.getElementById("identitySigner").textContent = identity.signingKeyConfigured ? "Dedicated Ed25519 key loaded" : "Not created yet";
+          document.getElementById("identityFingerprint").textContent = identity.recipientFingerprint || "Unavailable";
+          document.getElementById("identitySigningPublicKey").textContent = identity.signingPublicKey || "Unavailable";
+          const recipient = identity.recipient || "";
+          document.getElementById("identityRecipient").textContent = recipient.length > 32
+            ? `${recipient.slice(0, 18)}…${recipient.slice(-10)}`
+            : (recipient || "Not registered yet");
+        }
+        document.getElementById("createIdentity").disabled = Boolean(identity.recipient);
+        const proposals = document.getElementById("proposals");
+        proposals.replaceChildren(...data.proposals.filter(item => !item.activated).map(item => {
+          const card = document.createElement("div");
+          card.className = "proposal";
+          const title = document.createElement("strong");
+          title.textContent = item.error ? item.proposalId : `Revision ${item.revision} · ${item.summary}`;
+          const detail = document.createElement("div");
+          detail.className = "muted";
+          detail.textContent = item.error || `Proposed by ${item.proposer}; ${Object.values(item.receipts).filter(value => value === "accepted").length} of ${Object.keys(item.receipts).length} hosts accepted.`;
+          card.append(title, detail);
+          if (!item.error && item.receipts[data.identity.host] !== "accepted") {
+            const actions = document.createElement("div");
+            actions.className = "proposal-actions";
+            for (const decision of ["accepted", "rejected"]) {
+              const button = document.createElement("button");
+              button.type = "button";
+              button.textContent = decision === "accepted" ? "Accept" : "Reject";
+              button.addEventListener("click", async () => {
+                try {
+                  await api(`/api/proposals/${item.proposalId}`, { method: "POST", body: JSON.stringify({ decision }) });
+                  await loadSecurity();
+                  await loadSettings();
+                } catch (error) { securityMessage.textContent = error.message; }
+              });
+              actions.append(button);
+            }
+            card.append(actions);
+          }
+          return card;
+        }));
+      } catch (error) {
+        securityMessage.className = "message error";
+        securityMessage.textContent = error.message;
+      }
+    }
+    async function configureIdentity(operation) {
+      securityMessage.className = "message";
+      securityMessage.textContent = operation === "create" ? "Creating keys..." : "Checking identity...";
+      try {
+        const data = await api("/api/security", {
+          method: "POST",
+          body: JSON.stringify({ operation, identity: identityInput.value }),
+        });
+        if (data.identity) {
+          document.getElementById("generatedIdentity").value = data.identity;
+          document.getElementById("identityBackup").hidden = false;
+          identityInput.value = "";
+          securityMessage.textContent = "Post-quantum identity created. Back it up now, then add this same identity on every Tailmox host.";
+        } else {
+          identityInput.value = "";
+          securityMessage.textContent = "Identity added to this host.";
+        }
+        securityMessage.className = "message ok";
+        await loadSecurity();
+        await loadSettings();
+      } catch (error) {
+        securityMessage.className = "message error";
+        securityMessage.textContent = error.message;
+      }
+    }
+    document.getElementById("createIdentity").addEventListener("click", () => configureIdentity("create"));
+    document.getElementById("addIdentity").addEventListener("click", () => configureIdentity("import"));
+    async function loadSettings() {
+      if (!document.getElementById("influxForm")) return;
+      const response = await fetch(`${apiPrefix}/api/influxdb`, { cache: "no-store" });
+      const data = await response.json();
+      document.getElementById("url").value = data.url || "";
+      document.getElementById("org").value = data.org || "";
+      document.getElementById("bucket").value = data.bucket || "";
+      document.getElementById("token").placeholder = data.tokenConfigured ? "Current token is saved; leave blank to keep it" : "Paste an InfluxDB token";
+    }
+    document.getElementById("influxForm").addEventListener("submit", async event => {
+      event.preventDefault();
+      message.className = "message";
+      message.textContent = "Saving...";
+      const body = {
+        url: document.getElementById("url").value,
+        org: document.getElementById("org").value,
+        bucket: document.getElementById("bucket").value,
+        token: document.getElementById("token").value,
+      };
+      const response = await fetch(`${apiPrefix}/api/influxdb`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
+        body: JSON.stringify(body),
+      });
+      const data = await response.json();
+      if (response.ok) {
+        document.getElementById("token").value = "";
+        document.getElementById("token").placeholder = data.tokenConfigured ? "Current token is saved; leave blank to keep it" : "Paste an InfluxDB token";
+        message.className = "message ok";
+        message.textContent = data.proposal?.activated
+          ? "Saved and activated after host approval."
+          : "Proposal saved. Every registered host must accept it before activation.";
+        await loadSecurity();
+      } else {
+        message.className = "message error";
+        message.textContent = data.error || "Unable to save settings.";
+      }
+    });
+    loadSecurity();
+    loadSettings();
+  </script>
+</body>
+</html>
