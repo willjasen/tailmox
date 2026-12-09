@@ -43,6 +43,10 @@ static INFLUX_EXPORT_STATE: Mutex<InfluxExportState> = Mutex::new(InfluxExportSt
     last_write_at: None,
     last_error: None,
 });
+static PUBLIC_SNAPSHOT_HISTORY: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+
+const PUBLIC_SNAPSHOT_HISTORY_LIMIT: usize = 120;
+const PUBLIC_MAX_NUMBER: f64 = 1_000_000_000_000.0;
 
 struct UpdateState {
     checked_at: i64,
@@ -2981,6 +2985,331 @@ fn collect_cmap_knet_history() -> Result<Value, ()> {
     Ok(json!({"generatedAt": current_timestamp(), "series": series}))
 }
 
+fn public_hostname(value: Option<&Value>) -> Option<String> {
+    let value = value?.as_str()?.trim();
+    let label = value.trim_end_matches('.');
+    if label.is_empty()
+        || label.len() > 160
+        || !label.as_bytes()[0].is_ascii_alphanumeric()
+        || !label.as_bytes()[label.len() - 1].is_ascii_alphanumeric()
+        || !label
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        || label.parse::<std::net::IpAddr>().is_ok()
+    {
+        return None;
+    }
+    Some(label.to_string())
+}
+
+fn public_number(value: &Value) -> bool {
+    value
+        .as_f64()
+        .map(|number| number.is_finite() && number.abs() <= PUBLIC_MAX_NUMBER)
+        .unwrap_or(false)
+}
+
+fn public_graph_series(
+    source: &Value,
+    prefix: &str,
+    sample_fields: &[&str],
+    label_fields: &[&str],
+    hostname_fields: &[&str],
+    allow_test_kind: bool,
+) -> Vec<Value> {
+    let mut sanitized = Vec::new();
+    for item in source
+        .get("series")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(64)
+    {
+        let Some(source_samples) = item.get("samples").and_then(Value::as_array) else {
+            continue;
+        };
+        let first_sample = source_samples.len().saturating_sub(120);
+        let mut samples = Vec::new();
+        for source_sample in &source_samples[first_sample..] {
+            let Some(timestamp) = source_sample
+                .get("timestamp")
+                .filter(|value| public_number(value))
+            else {
+                continue;
+            };
+            let mut sample = Map::new();
+            sample.insert("timestamp".to_string(), timestamp.clone());
+            for field in sample_fields {
+                let Some(value) = source_sample.get(*field) else {
+                    continue;
+                };
+                if matches!(*field, "automatic" | "quorate") {
+                    if value.is_boolean() {
+                        sample.insert((*field).to_string(), value.clone());
+                    }
+                } else if public_number(value) {
+                    sample.insert((*field).to_string(), value.clone());
+                }
+            }
+            if sample.len() > 1 {
+                samples.push(Value::Object(sample));
+            }
+        }
+        if samples.is_empty() {
+            continue;
+        }
+
+        let labels: Vec<_> = label_fields
+            .iter()
+            .map(|field| public_hostname(item.get(*field)))
+            .collect();
+        let name = if !labels.is_empty() && labels.iter().all(Option::is_some) {
+            labels.into_iter().flatten().collect::<Vec<_>>().join(" → ")
+        } else {
+            format!("{prefix} {}", sanitized.len() + 1)
+        };
+        let mut public_item = json!({"name": name, "samples": samples});
+        if allow_test_kind {
+            if let Some(kind @ ("tailmox_icmp" | "tailmox_tcp")) =
+                item.get("kind").and_then(Value::as_str)
+            {
+                public_item["kind"] = json!(kind);
+            }
+        }
+        for field in hostname_fields {
+            if let Some(value) = public_hostname(item.get(*field)) {
+                public_item[*field] = json!(value);
+            }
+        }
+        sanitized.push(public_item);
+    }
+    sanitized
+}
+
+fn public_graphs(sources: &Value) -> Value {
+    json!({
+        "mtu": {"series": public_graph_series(
+            &sources["mtu"], "Node",
+            &["displayMtu", "configuredMtu", "discoveredGlobalMtu", "automatic", "pmtudIntervalSeconds"],
+            &["host"], &[], false,
+        )},
+        "members": {"series": public_graph_series(
+            &sources["members"], "Node",
+            &["memberCount", "quorumNodeCount", "configuredNodeCount", "offlineNodeCount", "quorate"],
+            &["host"], &[], false,
+        )},
+        "linkQuality": {"series": public_graph_series(
+            &sources["linkQuality"], "Link",
+            &["avgMs", "maxMs", "jitterMs", "packetLossPercent"],
+            &["name"], &[], false,
+        )},
+        "cmapKnet": {"series": public_graph_series(
+            &sources["cmapKnet"], "Link",
+            &["latencyAvg", "latencyMax", "jitter", "txPacketDelta", "rxPacketDelta", "errorDelta"],
+            &["host", "hostname"], &[], false,
+        )},
+        "tests": {"series": public_graph_series(
+            &sources["tests"], "Test",
+            &["avgMs", "maxMs", "received", "sent"],
+            &["host", "target"], &[], true,
+        )},
+    })
+}
+
+fn public_link_quality_details(link_quality: &Value) -> Vec<Value> {
+    link_quality
+        .get("links")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(64)
+        .map(|link| {
+            let mut item = json!({
+                "hostname": public_hostname(link.get("hostname"))
+                    .unwrap_or_else(|| "unknown peer".to_string()),
+            });
+            for field in ["status", "quality"] {
+                if let Some(value) = link.get(field).and_then(Value::as_str) {
+                    item[field] = json!(value.chars().take(32).collect::<String>());
+                }
+            }
+            for field in [
+                "packetLossPercent",
+                "avgMs",
+                "maxMs",
+                "jitterMs",
+                "lastUpdatedAt",
+            ] {
+                if let Some(value) = link.get(field).filter(|value| public_number(value)) {
+                    item[field] = value.clone();
+                }
+            }
+            item
+        })
+        .collect()
+}
+
+fn public_snapshot(status: &Value, link_quality: &Value, graph_sources: &Value) -> Value {
+    let members = status["corosync"]["members"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let link_counts = link_quality["links"].as_array().into_iter().flatten().fold(
+        json!({"healthy": 0, "degraded": 0, "offline": 0, "unknown": 0}),
+        |mut counts, link| {
+            let quality = link["quality"].as_str().unwrap_or("");
+            let status = link["status"].as_str().unwrap_or("");
+            let key = if status == "offline" || quality == "offline" {
+                "offline"
+            } else if matches!(quality, "loss" | "jittery" | "slow") {
+                "degraded"
+            } else if matches!(quality, "good" | "healthy") {
+                "healthy"
+            } else {
+                "unknown"
+            };
+            counts[key] = json!(counts[key].as_u64().unwrap_or(0) + 1);
+            counts
+        },
+    );
+    let active_members = members
+        .iter()
+        .filter(|member| member["active"].as_bool() == Some(true))
+        .count();
+    let web_hosts = status["webservers"]["hosts"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let web_online = web_hosts
+        .iter()
+        .filter(|host| host["running"].as_bool() == Some(true))
+        .count();
+    let configured_members = members.len();
+    let generated_at = status["generatedAt"].clone();
+    let history_sample = json!({
+        "timestamp": generated_at,
+        "activeMembers": active_members,
+        "configuredMembers": configured_members,
+        "healthyLinks": link_counts["healthy"],
+        "degradedLinks": link_counts["degraded"],
+        "offlineLinks": link_counts["offline"],
+        "webOnline": web_online,
+        "webTotal": web_hosts.len(),
+    });
+    let mut history = PUBLIC_SNAPSHOT_HISTORY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if history.last().and_then(|sample| sample.get("timestamp")) != Some(&generated_at) {
+        history.push(history_sample);
+        if history.len() > PUBLIC_SNAPSHOT_HISTORY_LIMIT {
+            let excess = history.len() - PUBLIC_SNAPSHOT_HISTORY_LIMIT;
+            history.drain(..excess);
+        }
+    }
+
+    let influx = &status["influxdb"];
+    let metrics_configured = influx["enabled"].as_bool().unwrap_or(false);
+    json!({
+        "schemaVersion": 5,
+        "generatedAt": generated_at,
+        "monitorHostname": public_hostname(status.get("hostname"))
+            .map_or(Value::Null, |value| json!(value)),
+        "overall": match status["overall"].as_str() {
+            Some("healthy" | "attention") => status["overall"].clone(),
+            _ => json!("unknown"),
+        },
+        "services": {
+            "corosync": status["services"]["corosync"]["active"].as_bool().unwrap_or(false),
+            "proxmoxCluster": status["services"]["pveCluster"]["active"].as_bool().unwrap_or(false),
+            "tailscale": status["tailscale"]["backendState"] == "Running",
+        },
+        "cluster": {
+            "quorate": status["cluster"]["quorate"] == "Yes",
+            "activeMembers": active_members,
+            "configuredMembers": configured_members,
+            "offlineMembers": configured_members.saturating_sub(active_members),
+        },
+        "links": link_counts,
+        "linkQualityDetails": public_link_quality_details(link_quality),
+        "web": {"online": web_online, "total": web_hosts.len()},
+        "metrics": {
+            "configured": metrics_configured,
+            "online": if metrics_configured { influx["online"].clone() } else { Value::Null },
+        },
+        "history": history.clone(),
+        "graphs": public_graphs(graph_sources),
+    })
+}
+
+fn write_public_snapshot(path: &str, workflow_gate: &Mutex<()>) -> Result<(), String> {
+    let status = run_status(workflow_gate);
+    let link_quality = collect_link_quality();
+    let graph_sources = json!({
+        "mtu": collect_mtu_history(),
+        "members": member_count_history(workflow_gate),
+        "linkQuality": link_quality_history(),
+        "cmapKnet": collect_cmap_knet_history().map_err(|_| "unable to collect Corosync history")?,
+        "tests": collect_test_history().map_err(|_| "unable to collect test history")?,
+    });
+    let snapshot = public_snapshot(&status, &link_quality, &graph_sources);
+    let contents = serde_json::to_vec(&snapshot).map_err(|_| "unable to encode public snapshot")?;
+    if contents.len() > 2 * 1024 * 1024 {
+        return Err("public snapshot exceeds the size limit".to_string());
+    }
+
+    let destination = PathBuf::from(path);
+    let parent = destination
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    fs::create_dir_all(parent).map_err(|_| "unable to create public snapshot directory")?;
+    let token = secure_random_token().ok_or("unable to create public snapshot")?;
+    let temporary = parent.join(format!(
+        ".tailmox-public-snapshot-{}-{token}.tmp",
+        std::process::id()
+    ));
+    let result: Result<(), String> = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o644)
+            .open(&temporary)
+            .map_err(|_| "unable to create temporary public snapshot".to_string())?;
+        file.write_all(&contents)
+            .and_then(|_| file.write_all(b"\n"))
+            .map_err(|_| "unable to write public snapshot".to_string())?;
+        file.sync_all()
+            .map_err(|_| "unable to sync public snapshot".to_string())?;
+        fs::rename(&temporary, &destination)
+            .map_err(|_| "unable to replace public snapshot".to_string())?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+fn start_public_snapshot_exporter(workflow_gate: Arc<Mutex<()>>) {
+    let Ok(path) = env::var("TAILMOX_PUBLIC_SNAPSHOT_FILE") else {
+        return;
+    };
+    if path.is_empty() {
+        return;
+    }
+    let interval = env::var("TAILMOX_PUBLIC_SNAPSHOT_INTERVAL_SECONDS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .map(|value| value.clamp(10, 300))
+        .unwrap_or(30);
+    thread::spawn(move || loop {
+        if let Err(error) = write_public_snapshot(&path, &workflow_gate) {
+            eprintln!("Unable to refresh public monitor snapshot: {error}");
+        }
+        thread::sleep(Duration::from_secs(interval));
+    });
+}
+
 fn python_operation(payload: &Value) -> Result<(u16, Value), ()> {
     let script = r#"
 import json, runpy, sys, tailmox_config
@@ -3739,6 +4068,7 @@ fn main() {
     });
     listener.set_nonblocking(false).ok();
     start_cmap_stats_exporter();
+    start_public_snapshot_exporter(Arc::clone(&config.workflow_gate));
     let active = Arc::new(AtomicUsize::new(0));
     println!(
         "Tailmox monitor listening on http://{}:{}",

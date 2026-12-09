@@ -244,6 +244,7 @@ done
 TAILMOX_MONITOR_HOST=127.0.0.1 \
 TAILMOX_MONITOR_PORT=18088 \
 TAILMOX_MONITOR_CSRF_TOKEN=test-csrf \
+TAILMOX_PUBLIC_SNAPSHOT_FILE="$TEST_TMP/public-snapshot.json" \
 TAILMOX_CLUSTER_STATE_FILE="$TEST_TMP/no-state.json" \
 TAILMOX_MIGRATION_SCRIPT="$TEST_TMP/migration-mock.py" \
 TAILMOX_COMMAND="$TEST_TMP/tailmox-mock.sh" \
@@ -282,6 +283,32 @@ if ! grep -q '<title>Tailmox Health</title>' "$TEST_TMP/health.html"; then
     cat "$TEST_TMP/health.html"
     exit 1
 fi
+for _ in $(seq 1 120); do
+    [[ -s "$TEST_TMP/public-snapshot.json" ]] && break
+    sleep 0.1
+done
+if [[ ! -s "$TEST_TMP/public-snapshot.json" ]]; then
+    cat "$TEST_TMP/monitor.log"
+    exit 1
+fi
+python3 - "$TEST_TMP/public-snapshot.json" "$ROOT_DIR/tailmox-public-monitor.py" <<'PY'
+import json
+import runpy
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as snapshot_file:
+    snapshot = json.load(snapshot_file)
+public_monitor = runpy.run_path(sys.argv[2])
+assert public_monitor["validate_snapshot"](snapshot)
+assert snapshot["schemaVersion"] == 5
+assert snapshot["monitorHostname"] == "node-a"
+assert snapshot["cluster"]["configuredMembers"] == 2
+assert set(snapshot["graphs"]) == {"mtu", "members", "linkQuality", "cmapKnet", "tests"}
+serialized = json.dumps(snapshot)
+assert "127.0.0." not in serialized
+assert '"nodeid"' not in serialized
+assert '"raw"' not in serialized
+PY
 [[ "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:18088/api/security)" == "403" ]]
 [[ "$(curl --silent --fail \
     -H 'Tailscale-User-Login: operator@example.com' \
@@ -389,7 +416,7 @@ curl --silent --fail http://127.0.0.1:18088/api/link-quality-history |
 curl --silent --fail http://127.0.0.1:18088/api/mtu-history |
     python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["current"]["configuredMtu"] == 1450; assert d["current"]["displayMtu"] == 1450; assert d["history"][-1]["configuredMtu"] == 1450'
 curl --silent --fail http://127.0.0.1:18088/api/member-count-history |
-    python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["current"]["memberCount"] == 2; assert d["current"]["configuredNodeCount"] == 2; assert len(d["history"]) == 1'
+    python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["current"]["memberCount"] == 2; assert d["current"]["configuredNodeCount"] == 2; assert len(d["history"]) >= 1'
 curl --silent --fail http://127.0.0.1:18088/api/cmap-knet-history |
     python3 -c 'import json,sys; d=json.load(sys.stdin); s=d["series"][0]["samples"]; assert len(s) == 2; assert d["series"][0]["name"] == "node-a → node-b link 1"; assert s[1]["jitter"] == 2.0; assert s[1]["txPacketDelta"] == 10.0'
 curl --silent --fail http://127.0.0.1:18088/api/test-history |
