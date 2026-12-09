@@ -1947,13 +1947,17 @@ function setup_monitoring_interface() {
     local node_monitor_url
     local service_monitor_url
 
-    if [[ ! -f "$script_dir/tailmox-monitor.py" || ! -f "$script_dir/tailmox-monitor.service" ]]; then
+    if [[ ! -f "$script_dir/tailmox-monitor.service" ]]; then
         log_echo "${YELLOW}Tailmox monitoring files were not found. Skipping monitoring interface setup.${RESET}"
         return 0
     fi
 
     log_echo "${YELLOW}Installing the Tailmox monitoring interface...${RESET}"
-    chmod +x "$script_dir/tailmox-monitor.py"
+    if ! command -v cargo >/dev/null 2>&1; then
+        log_echo "${RED}Cargo is required to build the private Rust monitor.${RESET}"
+        return 1
+    fi
+    (cd "$script_dir" && cargo build --release --locked --bin tailmox-monitor) || return 1
     sed "s|@TAILMOX_DIR@|$script_dir|g" "$script_dir/tailmox-monitor.service" > /etc/systemd/system/tailmox-monitor.service
     systemctl daemon-reload
     systemctl enable --now tailmox-monitor.service

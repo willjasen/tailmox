@@ -77,13 +77,18 @@ install_monitor_service() {
     local service_source="$TAILMOX_ROOT/tailmox-monitor.service"
     local service_target="$systemd_dir/$service_name"
 
+    if ! command -v cargo >/dev/null 2>&1 ||
+        ! (cd "$TAILMOX_ROOT" && cargo build --release --locked --bin tailmox-monitor); then
+        printf 'Unable to build the private Rust monitor.\n' >&2
+        return 1
+    fi
     if [[ ! -f "$service_source" ]]; then
         printf 'Missing monitor service definition: %s\n' "$service_source" >&2
         return 1
     fi
     if [[ -e "$service_target" ]] &&
         { ! grep -Fqx 'Description=Tailmox monitoring interface' "$service_target" ||
-          ! grep -Fq '/tailmox-monitor.py' "$service_target"; }; then
+          ! grep -Fq '/target/release/tailmox-monitor' "$service_target"; }; then
         printf 'Refusing to replace unrelated service: %s\n' "$service_target" >&2
         return 1
     fi
@@ -112,7 +117,7 @@ restart_monitor_service() {
         return 1
     fi
     if ! grep -Fqx 'Description=Tailmox monitoring interface' "$service_target" ||
-        ! grep -Fq '/tailmox-monitor.py' "$service_target"; then
+        ! grep -Fq '/target/release/tailmox-monitor' "$service_target"; then
         printf 'Refusing to restart unrelated service: %s\n' "$service_target" >&2
         return 1
     fi
@@ -135,7 +140,7 @@ uninstall_monitor_service() {
     fi
     if [[ -e "$service_target" ]] &&
         { ! grep -Fqx 'Description=Tailmox monitoring interface' "$service_target" ||
-          ! grep -Fq '/tailmox-monitor.py' "$service_target"; }; then
+          ! grep -Fq '/target/release/tailmox-monitor' "$service_target"; }; then
         printf 'Refusing to remove unrelated service: %s\n' "$service_target" >&2
         return 1
     fi
@@ -413,7 +418,7 @@ case "${1:-}" in
                     printf 'Use tailmox monitor restart to restart it, or open the Tailmox dashboard to view monitoring data.\n'
                     exit 0
                 fi
-                exec /usr/bin/python3 "$TAILMOX_ROOT/tailmox-monitor.py"
+                exec "$TAILMOX_ROOT/target/release/tailmox-monitor"
                 ;;
         esac
         ;;

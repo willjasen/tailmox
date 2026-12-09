@@ -7,9 +7,10 @@ StartLimitBurst=3
 
 [Service]
 Type=simple
+WorkingDirectory=@TAILMOX_DIR@
 Environment=TAILMOX_MONITOR_HOST=127.0.0.1
 Environment=TAILMOX_MONITOR_PORT=8088
-ExecStart=/usr/bin/python3 @TAILMOX_DIR@/tailmox-monitor.py
+ExecStart=@TAILMOX_DIR@/target/release/tailmox-monitor
 Restart=on-failure
 RestartSec=5
 RestartPreventExitStatus=132

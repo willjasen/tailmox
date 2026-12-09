@@ -16,5 +16,8 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
+      - name: Run Rust tests
+        run: cargo test --locked
+
       - name: Run tests
         run: ./tailmox test

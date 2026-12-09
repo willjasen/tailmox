@@ -6,3 +6,7 @@ edition = "2021"
 [dependencies]
 serde_json = "1"
 libc = "0.2"
+
+[[bin]]
+name = "tailmox-monitor"
+path = "src/private_monitor.rs"
