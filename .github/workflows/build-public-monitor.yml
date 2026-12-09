@@ -1,0 +1,36 @@
+name: Build public monitor
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            asset: tailmox-public-monitor-amd64
+          - target: aarch64-unknown-linux-musl
+            asset: tailmox-public-monitor-arm64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: taiki-e/install-action@cross
+      - name: Build
+        run: cross build --release --target "${{ matrix.target }}"
+      - name: Package
+        run: cp "target/${{ matrix.target }}/release/tailmox-public-monitor" "${{ matrix.asset }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}

@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta
+        http-equiv="Content-Security-Policy"
+        content="default-src 'self'; connect-src 'self'; frame-src 'self'; img-src 'self'; script-src 'self'; style-src 'self'"
+    >
+    <meta name="color-scheme" content="dark">
+    <title>Tailmox Console</title>
+    <link rel="stylesheet" href="tailmox.css">
+</head>
+<body>
+    <div class="page-shell">
+        <header class="topbar">
+            <a class="brand" href="./" aria-label="Tailmox console home">
+                <span class="brand-mark" aria-hidden="true">
+                    <span></span>
+                    <span></span>
+                    <span></span>
+                </span>
+                <span>
+                    <strong>Tailmox</strong>
+                    <small>Proxmox over Tailscale</small>
+                </span>
+            </a>
+
+            <div class="topbar-actions">
+                <div class="connection">
+                    <span class="connection-dot" aria-hidden="true"></span>
+                    <span><strong>Private tailnet access</strong><small id="host-name">This Proxmox host</small></span>
+                </div>
+                <button class="button button-secondary redeploy-button" id="redeploy-tailmox" type="button"><span aria-hidden="true">↻</span> Redeploy</button>
+                <label class="section-picker">Section
+                    <select id="section-picker" aria-label="Tailmox section">
+                        <option value="intro">Intro</option>
+                        <option value="staging">Staging</option>
+                        <option value="settings">Settings</option>
+                        <option value="monitor">Monitor</option>
+                    </select>
+                </label>
+            </div>
+        </header>
+
+        <main class="app-main">
+            <section class="app-page intro-page" data-page="intro">
+                <div class="intro-hero">
+                    <p class="eyebrow">Welcome to Tailmox</p>
+                    <h1>Prepare this host, one safe step at a time.</h1>
+                    <p>Tailmox protects cluster settings with one post-quantum age identity and gives every host its own dedicated Ed25519 signing key.</p>
+                </div>
+                <div class="onboarding-grid" id="onboarding-steps">
+                    <article class="onboarding-step" data-step="identity"><span>1</span><div><h2>Create or import the age identity</h2><p>Create the Tailmox identity on the first host, back it up, then import the same identity on every other host.</p><button class="button button-primary" data-go="settings" type="button">Open settings</button></div></article>
+                    <article class="onboarding-step" data-step="config"><span>2</span><div><h2>Encrypt and approve the configuration</h2><p>Existing plaintext settings remain active until every registered host accepts the signed encrypted migration.</p><button class="button button-secondary" data-go="settings" type="button">Review configuration</button></div></article>
+                    <article class="onboarding-step" data-step="stage"><span>3</span><div><h2>Stage the host</h2><p>Install prerequisites, connect Tailscale, configure certificates, and start services without joining a Proxmox cluster.</p><button class="button button-secondary" data-go="staging" type="button">Go to staging</button></div></article>
+                    <article class="onboarding-step" data-step="monitor"><span>4</span><div><h2>Install analytics and monitor</h2><p>Start the periodic analytics collector, then confirm cluster and network health before making cluster changes.</p><button class="button button-secondary" data-go="staging" type="button">Manage services</button></div></article>
+                </div>
+                <p class="intro-status" id="intro-status">Checking this host…</p>
+            </section>
+
+            <section class="app-page" data-page="staging" hidden>
+                <div class="page-heading"><p class="eyebrow">Host workflows</p><h1>Staging and services</h1><p>Only one workflow runs at a time. Output stays on this page.</p></div>
+                <div class="workflow-grid">
+                    <article class="workflow-card"><h2>Stage this host</h2><p>Use an optional reusable or ephemeral Tailscale auth key. It is sent only for this run and is not saved.</p><input id="stage-auth-key" type="password" autocomplete="new-password" placeholder="Optional Tailscale auth key"><button class="button button-primary workflow-action" data-action="stage" type="button">Run tailmox stage</button></article>
+                    <article class="workflow-card"><h2>Analytics</h2><p>Install, restart, or remove the once-per-minute analytics collector. History is preserved.</p><div class="terminal-actions"><button class="button button-secondary workflow-action" data-action="analytics-install" type="button">Install</button><button class="button button-secondary workflow-action" data-action="analytics-restart" type="button">Restart</button><button class="button button-danger workflow-action" data-action="analytics-uninstall" type="button">Uninstall</button></div></article>
+                    <article class="workflow-card"><h2>Maintenance</h2><p>Validate this checkout or create a root-only configuration snapshot.</p><div class="terminal-actions"><button class="button button-secondary workflow-action" data-action="test" type="button">Run tests</button><button class="button button-secondary workflow-action" data-action="backup-create" type="button">Create backup</button></div></article>
+                </div>
+                <div class="workflow-output"><strong id="workflow-status">No workflow is running.</strong><pre id="workflow-output">No workflow has run from this page yet.</pre></div>
+            </section>
+
+            <section class="app-page settings-page" data-page="settings" hidden>
+                <div class="page-heading"><p class="eyebrow">Protected configuration</p><h1>Identity and settings</h1><p>Create or import the cluster age identity, review signed migration proposals, and configure InfluxDB.</p></div>
+                <iframe class="settings-frame" src="/control/settings" title="Tailmox encrypted settings"></iframe>
+            </section>
+
+            <section class="app-page" data-page="monitor" hidden>
+              <div class="workspace">
+            <section class="monitor-panel" aria-labelledby="monitor-heading">
+                <div class="panel-heading monitor-heading">
+                    <div>
+                        <p class="eyebrow">Continuous health</p>
+                        <h1 id="monitor-heading">Tailmox monitor</h1>
+                        <p class="monitor-description" id="monitor-description">
+                            Waiting for the monitor event stream…
+                        </p>
+                    </div>
+                    <div class="monitor-state" id="monitor-state">
+                        <span class="monitor-state-dot" aria-hidden="true"></span>
+                        <span id="monitor-state-label">Connecting</span>
+                    </div>
+                </div>
+
+                <div class="monitor-summary" aria-live="polite">
+                    <div class="metric-card">
+                        <span class="summary-label">Latest health</span>
+                        <strong id="monitor-health">—</strong>
+                        <small id="monitor-latest-time">No result yet</small>
+                    </div>
+                    <div class="metric-card">
+                        <span class="summary-label">Mode</span>
+                        <strong id="monitor-mode">—</strong>
+                        <small id="monitor-cluster">Detecting cluster state</small>
+                    </div>
+                    <div class="metric-card">
+                        <span class="summary-label">Runs · 24 hours</span>
+                        <strong id="monitor-run-count">0</strong>
+                        <small id="monitor-pass-rate">No history yet</small>
+                    </div>
+                    <div class="metric-card">
+                        <span class="summary-label">Nodes in latest run</span>
+                        <strong id="monitor-node-count">0</strong>
+                        <small id="monitor-online-count">No snapshot yet</small>
+                    </div>
+                    <div class="metric-card">
+                        <span class="summary-label">Monitor database</span>
+                        <strong id="monitor-database-size">—</strong>
+                        <small>SQLite storage</small>
+                    </div>
+                </div>
+
+                <div class="latency-panel">
+                    <div class="subheading-row latency-heading">
+                        <div>
+                            <h2>Recent latency</h2>
+                            <span id="monitor-latency-summary">Waiting for latency measurements</span>
+                        </div>
+                        <div class="latency-legend" aria-hidden="true">
+                            <span class="is-average">Average</span>
+                            <span class="is-maximum">Maximum</span>
+                        </div>
+                    </div>
+                    <svg
+                        class="latency-chart"
+                        id="monitor-latency-chart"
+                        viewBox="0 0 900 220"
+                        role="img"
+                        aria-label="Average and maximum latency for recent monitor runs"
+                    ></svg>
+                    <p class="latency-empty" id="monitor-latency-empty">
+                        The monitor service charts latency automatically. Use <code>tailmox monitor restart</code> after changing its configuration.
+                    </p>
+                </div>
+
+                <div class="monitor-details">
+                    <div class="history-panel">
+                        <div class="subheading-row">
+                            <h2>Recent runs</h2>
+                            <span>Oldest → newest</span>
+                        </div>
+                        <div
+                            class="run-history"
+                            id="monitor-history"
+                            aria-label="Recent monitor run statuses"
+                        ></div>
+                    </div>
+                    <div class="node-panel">
+                        <div class="subheading-row">
+                            <h2 id="monitor-run-heading">Run details</h2>
+                            <span id="monitor-issue-count">0 issues</span>
+                        </div>
+                        <p class="run-detail-summary" id="monitor-run-summary"></p>
+                        <div class="node-list" id="monitor-nodes">
+                            The monitor service collects data automatically.
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <dialog class="run-dialog" id="monitor-run-dialog" aria-labelledby="monitor-dialog-title">
+                <div class="run-dialog-heading">
+                    <div>
+                        <p class="eyebrow">Monitor history</p>
+                        <h2 id="monitor-dialog-title">Run details</h2>
+                    </div>
+                    <button
+                        class="icon-button"
+                        id="monitor-dialog-close"
+                        type="button"
+                        aria-label="Close run details"
+                    >×</button>
+                </div>
+                <p class="run-dialog-summary" id="monitor-dialog-summary"></p>
+                <div class="run-dialog-section">
+                    <div class="subheading-row">
+                        <h3>Hosts and network checks</h3>
+                        <span id="monitor-dialog-host-count">0 hosts</span>
+                    </div>
+                    <div class="host-check-list" id="monitor-dialog-hosts"></div>
+                </div>
+                <div class="run-dialog-section">
+                    <div class="subheading-row">
+                        <h3>Run issues</h3>
+                        <span id="monitor-dialog-issue-count">0 issues</span>
+                    </div>
+                    <div class="issue-list" id="monitor-dialog-issues"></div>
+                </div>
+            </dialog>
+
+            <section class="terminal-panel" aria-labelledby="terminal-heading">
+                <div class="panel-heading terminal-heading">
+                    <div>
+                        <p class="eyebrow">Interactive workspace</p>
+                        <h1 id="terminal-heading">Tailmox terminal</h1>
+                        <p class="terminal-description">Nothing starts until you choose a workflow.</p>
+                    </div>
+                    <div class="terminal-actions" aria-label="Tailmox terminal actions">
+                        <button class="button button-test" id="run-test" type="button">
+                            <span aria-hidden="true">✓</span>
+                            tailmox test
+                        </button>
+                        <button class="button button-backup" id="create-backup" type="button">
+                            <span aria-hidden="true">＋</span>
+                            tailmox backups create
+                        </button>
+                        <button class="button button-secondary" id="run-disable" type="button">Move Corosync to LAN</button>
+                        <button class="button button-primary" id="run-cluster" type="button">
+                            <span aria-hidden="true">›</span>
+                            tailmox cluster
+                        </button>
+                    </div>
+                </div>
+
+                <div class="terminal-frame" id="terminal-frame" hidden>
+                    <div class="terminal-bar" aria-hidden="true">
+                        <span class="terminal-light terminal-light-red"></span>
+                        <span class="terminal-light terminal-light-yellow"></span>
+                        <span class="terminal-light terminal-light-green"></span>
+                        <span class="terminal-title">root · tailmox</span>
+                    </div>
+                    <iframe
+                        id="terminal"
+                        title="Interactive Tailmox terminal"
+                        allow="clipboard-read; clipboard-write"
+                    ></iframe>
+                </div>
+            </section>
+
+            <aside class="backup-panel" aria-labelledby="backups-heading">
+                <div class="panel-heading backup-heading">
+                    <div>
+                        <p class="eyebrow">Recovery points</p>
+                        <h2 id="backups-heading">Configuration backups</h2>
+                    </div>
+                    <button
+                        class="icon-button"
+                        id="refresh-backups"
+                        type="button"
+                        aria-label="Refresh configuration backups"
+                        title="Refresh configuration backups"
+                    >
+                        <span aria-hidden="true">↻</span>
+                    </button>
+                </div>
+
+                <p class="panel-description">
+                    Private snapshots Tailmox created before changing cluster state.
+                </p>
+
+                <div class="summary-card" aria-live="polite">
+                    <div>
+                        <span class="summary-label">Available</span>
+                        <strong id="backup-count">—</strong>
+                    </div>
+                    <div>
+                        <span class="summary-label">Latest</span>
+                        <strong id="latest-backup">Checking…</strong>
+                    </div>
+                </div>
+
+                <div class="backup-list" id="backup-list" aria-live="polite">
+                    <div class="loading-state">
+                        <span class="loading-pulse" aria-hidden="true"></span>
+                        Reading backup inventory…
+                    </div>
+                </div>
+
+                <footer class="backup-footer">
+                    <span class="lock" aria-hidden="true"></span>
+                    Backup contents remain root-only and cannot be downloaded here.
+                </footer>
+            </aside>
+              </div>
+            </section>
+        </main>
+    </div>
+
+    <template id="backup-template">
+        <article class="backup-card">
+            <div class="backup-icon" aria-hidden="true"></div>
+            <div class="backup-details">
+                <div class="backup-title-row">
+                    <h3></h3>
+                    <span class="status-badge"></span>
+                </div>
+                <p class="backup-time"></p>
+                <div class="backup-meta">
+                    <span class="backup-size"></span>
+                    <span class="backup-file"></span>
+                </div>
+            </div>
+        </article>
+    </template>
+
+    <script src="tailmox.js"></script>
+</body>
+</html>
