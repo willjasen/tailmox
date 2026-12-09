@@ -22,6 +22,7 @@ MOCK_CLUSTER_STATUS='Cluster information
 -------------------
 Name:             production
 Quorate:          Yes'
+MOCK_CLUSTER_EXIT=0
 mkdir -p "$(dirname "$TAILMOX_CLUSTER_STATE_FILE")"
 printf '%s\n' '{
   "schemaVersion": 1,
@@ -58,7 +59,7 @@ function are_hosts_tcp_port_443_reachable() {
 function pvecm() {
     if [[ "${1:-}" == "status" ]]; then
         printf '%s\n' "$MOCK_CLUSTER_STATUS"
-        return 0
+        return "$MOCK_CLUSTER_EXIT"
     fi
     return 2
 }
@@ -131,8 +132,8 @@ else
     FAIL_COUNT=$((FAIL_COUNT + 1))
 fi
 
-MOCK_CLUSTER_STATUS='Cannot initialize CMAP service
-is this node part of a cluster?'
+MOCK_CLUSTER_STATUS="Error: Corosync config '/etc/pve/corosync.conf' does not exist - is this node part of a cluster?"
+MOCK_CLUSTER_EXIT=255
 STANDALONE_OUTPUT=$(test_setup_safely)
 STANDALONE_OUTPUT_ORDER=$(printf '%s\n' "$STANDALONE_OUTPUT" |
     sed $'s/\033\\[[0-9;]*m//g' |
@@ -145,6 +146,18 @@ else
     printf 'FAIL: setup test reports standalone host state after network checks\n'
     FAIL_COUNT=$((FAIL_COUNT + 1))
 fi
+MOCK_CLUSTER_STATUS='Could not contact pve-cluster'
+if STANDALONE_OUTPUT=$(test_setup_safely 2>&1); then
+    printf 'FAIL: unknown cluster status was accepted\n'
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+elif [[ "$STANDALONE_OUTPUT" != *'Unable to determine Proxmox cluster status: Could not contact pve-cluster'* ]]; then
+    printf 'FAIL: cluster status error was not reported\n'
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+else
+    printf 'PASS: unknown cluster status fails with its diagnostic\n'
+    PASS_COUNT=$((PASS_COUNT + 1))
+fi
+MOCK_CLUSTER_EXIT=0
 MOCK_CLUSTER_STATUS='Cluster information
 -------------------
 Name:             production

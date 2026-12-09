@@ -18,10 +18,17 @@ TAILSCALE_PING_ARGS_FILE="$TEST_LOG_DIR/tailscale-ping-args"
 FAIL_PING_TARGET=""
 FAIL_TAILSCALE_PING_TARGET=""
 FAIL_TAILSCALE_PING_COUNT=5
+WARMUP_TARGET=""
+RELAY_TARGET=""
 CONFIRM_OVERRIDE_RESULT=1
 
 function confirm_icmp_warning_override() {
     return "$CONFIRM_OVERRIDE_RESULT"
+}
+
+function timeout() {
+    shift 2
+    "$@"
 }
 
 function ping() {
@@ -53,6 +60,18 @@ function tailscale() {
 
     printf '%s\n' "$target" >> "$TAILSCALE_PING_TARGETS_FILE"
     printf '%s\n' "$*" >> "$TAILSCALE_PING_ARGS_FILE"
+
+    if [[ "$*" == *'--c 10 --timeout=1s'* ]]; then
+        [[ "$target" != "$WARMUP_TARGET" ]] || printf 'ready\n' > "$TEST_LOG_DIR/warmup-${target}"
+        return 0
+    fi
+    if [[ "$target" == "$WARMUP_TARGET" && ! -f "$TEST_LOG_DIR/warmup-${target}" ]]; then
+        return 1
+    fi
+    if [[ "$target" == "$RELAY_TARGET" ]]; then
+        printf 'pong from %s via DERP(lhr) in 27ms\n' "$target"
+        return 0
+    fi
 
     if [[ "$target" == "$FAIL_TAILSCALE_PING_TARGET" ]]; then
         call_count_file="$TEST_LOG_DIR/tailscale-call-${target}"
@@ -132,7 +151,7 @@ fi
 
 sort "$TAILSCALE_PING_TARGETS_FILE" > "$TEST_LOG_DIR/actual-tailscale-targets"
 for peer in pve1 pve2 pve3; do
-    for ((attempt = 0; attempt < 5; attempt++)); do
+    for ((attempt = 0; attempt < 6; attempt++)); do
         printf '%s.example.ts.net\n' "$peer"
     done
 done > "$TEST_LOG_DIR/expected-tailscale-targets"
@@ -144,6 +163,10 @@ fi
 
 if [[ "$(grep -c -- '^ping --c 1 --timeout=200ms ' "$TAILSCALE_PING_ARGS_FILE")" -ne 15 ]]; then
     printf 'FAIL: Tailscale path checks did not run five bounded DISCO pings per peer\n'
+    exit 1
+fi
+if [[ "$(grep -c -- '^ping --c 10 --timeout=1s ' "$TAILSCALE_PING_ARGS_FILE")" -ne 3 ]]; then
+    printf 'FAIL: Tailscale paths were not warmed up before sampling\n'
     exit 1
 fi
 
@@ -158,9 +181,9 @@ for peer in pve1 pve2 pve3; do
 done
 
 printf -v expected_tailscale_line '%b' \
-    "${GREEN}   - Tailscale path: 5 of 5 Tailscale pings succeeded (80% required); average latency 2.000 ms; maximum latency 2.000 ms; duration 3 s.${RESET}"
+    "${GREEN}   - Tailscale path: 5 of 5 Tailscale pings succeeded (80% required; direct paths only).${RESET}"
 if [[ "$(printf '%s\n' "$FIRST_CHECK_OUTPUT" | grep -Fxc -- "$expected_tailscale_line")" -ne 3 ]]; then
-    printf 'FAIL: successful Tailscale path results did not include latency\n'
+    printf 'FAIL: successful Tailscale path results were not reported accurately\n'
     exit 1
 fi
 
@@ -207,12 +230,27 @@ if ensure_ping_reachability >/dev/null 2>&1; then
 fi
 
 if [[ "$(wc -l < "$PING_TARGETS_FILE" | tr -d ' ')" -ne 12 ]] \
-    || [[ "$(wc -l < "$TAILSCALE_PING_TARGETS_FILE" | tr -d ' ')" -ne 30 ]]; then
+    || [[ "$(wc -l < "$TAILSCALE_PING_TARGETS_FILE" | tr -d ' ')" -ne 36 ]]; then
     printf 'FAIL: a failed Tailscale path check prevented other parallel checks from running\n'
     exit 1
 fi
 
 printf 'PASS: less than 80%% Tailscale ping success blocks progress after all parallel checks run\n'
+
+FAIL_TAILSCALE_PING_TARGET=""
+WARMUP_TARGET="pve2.example.ts.net"
+if ! ensure_ping_reachability >/dev/null 2>&1; then
+    printf 'FAIL: a path requiring warmup did not pass after becoming direct\n'
+    exit 1
+fi
+WARMUP_TARGET=""
+RELAY_TARGET="pve2.example.ts.net"
+if ensure_ping_reachability >/dev/null 2>&1; then
+    printf 'FAIL: relayed pings were accepted as a direct path\n'
+    exit 1
+fi
+RELAY_TARGET=""
+printf 'PASS: warmup precedes sampling and relayed paths fail closed\n'
 
 : > "$PING_TARGETS_FILE"
 FAIL_TAILSCALE_PING_TARGET=""

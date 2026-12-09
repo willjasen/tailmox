@@ -448,6 +448,7 @@ entry for that host without recreating or rejoining the cluster.
 - once Tailscale is running, the host will generate a certificate from Tailscale (to be used with the web interface/API)
 - installs the Tailmox monitoring interface and publishes it at `/monitor` through Tailscale Serve
 - it will then retrieve other Tailscale machines with tag of "tailmox", then check if it can reach them via ping (ICMP), via TCP 443, and via TCP 8006; if these checks do not pass, the script will exit
+- before sampling each Tailscale path, it gives direct connections time to establish; at least four of five direct pings must succeed within 200 ms. Relayed paths do not pass this check.
 - after the checks pass, the host will check if it is in a cluster; if it is not, it will check the other Tailscale machines with the tag of "tailmox" to see if they are part of a cluster; when it finds a matching host in a cluster, it will then attempt to join to the cluster using it; if another host isn't found, then a new cluster will be prompted to be created
 
 `tailmox-monitor.py` - this is the local web monitoring interface

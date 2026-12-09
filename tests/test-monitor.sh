@@ -16,7 +16,7 @@ printf '%s\n' \
     '#!/usr/bin/env bash' \
     '[[ "${1:-}" == "check" ]] || exit 2' \
     'printf "%s\n" " - pve-local (pve-local.example.ts.net)"' \
-    'printf "%s\n" "   - Tailscale path: 5 of 5 Tailscale pings succeeded (80% required); average latency 4.25 ms; maximum latency 7.50 ms; duration 3 s."' \
+    'printf "%s\n" "   - Tailscale path: 5 of 5 Tailscale pings succeeded (80% required; direct paths only)."' \
     'printf "%s\n" "   - 64-byte ICMP: average latency 1.25 ms; maximum latency 2.50 ms; 15 of 15 replies arrived within 50 ms; 0% packet loss."' \
     'printf "__TAILMOX_MONITOR_ICMP__\tpve-local\t64\tpassed\t15\t15\t1.25\t2.50\t5\n"' \
     'printf "%s\n" "Checking if TCP port 8006 is available on the local Proxmox host..."' \
@@ -77,7 +77,7 @@ checks = connection.execute(
     """
 ).fetchall()
 assert len(checks) == 7, checks
-assert ("tailscale", "passed", None, None, 5, 5, 3, 4.25, 7.5) in checks, checks
+assert ("tailscale", "passed", None, None, 5, 5, None, None, None) in checks, checks
 assert ("tcp", "passed", 8006, None, None, None, None, 3.75, 3.75) in checks, checks
 assert ("tcp", "failed", 443, None, None, None, None, 2001.25, 2001.25) in checks, checks
 assert ("icmp", "passed", None, 64, 15, 15, 5, 1.25, 2.5) in checks, checks
@@ -130,7 +130,7 @@ assert len(analytics["latest"]["nodes"]) == 2, analytics
 assert len(analytics["latest"]["issues"]) == 2, analytics
 assert analytics["history"][0]["id"] == analytics["latest"]["id"], analytics
 assert analytics["history"][0]["finishedAt"], analytics
-assert analytics["history"][0]["latencyAverageMs"] == 402.4, analytics
+assert analytics["history"][0]["latencyAverageMs"] == 501.938, analytics
 assert analytics["history"][0]["latencyMaximumMs"] == 2001.25, analytics
 assert len(analytics["history"][0]["nodes"]) == 2, analytics
 assert len(analytics["history"][0]["issues"]) == 2, analytics
@@ -144,9 +144,9 @@ assert {
     "packetSizeBytes": None,
     "packetsSent": 5,
     "packetsReceived": 5,
-    "durationSeconds": 3,
-    "latencyAverageMs": 4.25,
-    "latencyMaximumMs": 7.5,
+    "durationSeconds": None,
+    "latencyAverageMs": None,
+    "latencyMaximumMs": None,
 } in analytics["history"][0]["checks"], analytics
 assert analytics["history"][0]["cluster"]["quorate"] is True, analytics
 assert analytics["history"][0]["testExitCode"] == 1, analytics
