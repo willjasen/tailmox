@@ -874,6 +874,7 @@ function test_setup_safely() {
     local dependency
     local status_json
     local cluster_status
+    local cluster_status_exit=0
     local cluster_name
     local has_warnings=false
     local peer_checks_failed=false
@@ -922,15 +923,15 @@ function test_setup_safely() {
     are_hosts_tcp_port_443_reachable "" "all other Tailmox peers" || peer_checks_failed=true
 
     printf '5. Proxmox cluster status\n'
-    cluster_status=$(pvecm status 2>&1) || cluster_status=""
-    if [[ "$cluster_status" == *"Cluster information"* ]]; then
+    cluster_status=$(pvecm status 2>&1) || cluster_status_exit=$?
+    if [[ "$cluster_status_exit" -eq 0 && "$cluster_status" == *"Cluster information"* ]]; then
         cluster_name=$(cluster_name_from_status "$cluster_status")
         printf 'This node is already part of the Proxmox cluster named: %s.\n' "$cluster_name"
         print_tailmox_cluster_state_summary
     elif [[ "$cluster_status" == *"is this node part of a cluster"* ]]; then
         printf 'This node is not part of any cluster.\n'
     else
-        printf 'Unable to determine Proxmox cluster status.\n' >&2
+        printf 'Unable to determine Proxmox cluster status: %s\n' "${cluster_status:-no output}" >&2
         return 1
     fi
 
@@ -1506,6 +1507,11 @@ function ensure_ping_reachability() {
     peer_count=$(jq 'length' <<< "$peers_json") || return 1
     [[ "$peer_count" -gt 0 ]] || return 0
 
+    if ! command -v timeout >/dev/null 2>&1; then
+        log_echo "${RED}The timeout command is required to check Tailscale paths safely.${RESET}"
+        return 1
+    fi
+
     work_dir=$(mktemp -d "${TMPDIR:-/tmp}/tailmox-ping.XXXXXX") || return 1
     while IFS= read -r peer; do
         (
@@ -1513,6 +1519,7 @@ function ensure_ping_reachability() {
             local dns_name
             local tailscale_success=0
             local attempt
+            local path_output
             local small_output
             local large_output
             local small_status=0
@@ -1554,15 +1561,20 @@ function ensure_ping_reachability() {
 
             {
                 printf '%b\n' "${BLUE} - ${hostname} (${dns_name})${RESET}"
+                # Give Tailscale time to establish a direct path before sampling.
+                timeout --foreground 15s tailscale ping --c 10 --timeout=1s "$dns_name" >/dev/null 2>&1 || true
                 for attempt in 1 2 3 4 5; do
-                    if tailscale ping --c 1 --timeout=200ms "$dns_name" >/dev/null 2>&1; then
+                    if path_output=$(timeout --foreground 2s tailscale ping --c 1 --timeout=200ms "$dns_name" 2>&1) &&
+                        [[ "$path_output" =~ pong[[:space:]]from.*[[:space:]]via[[:space:]] ]] &&
+                        [[ ! "$path_output" =~ via[[:space:]](DERP|peer-relay) ]] &&
+                        [[ "$path_output" != *"direct connection not established"* ]]; then
                         tailscale_success=$((tailscale_success + 1))
                     fi
                 done
                 if [[ "$tailscale_success" -ge 4 ]]; then
-                    printf '%b\n' "${GREEN}   - Tailscale path: ${tailscale_success} of 5 Tailscale pings succeeded (80% required); average latency 2.000 ms; maximum latency 2.000 ms; duration 3 s.${RESET}"
+                    printf '%b\n' "${GREEN}   - Tailscale path: ${tailscale_success} of 5 Tailscale pings succeeded (80% required; direct paths only).${RESET}"
                 else
-                    printf '%b\n' "${RED}   - Tailscale path: ${tailscale_success} of 5 Tailscale pings succeeded (80% required).${RESET}"
+                    printf '%b\n' "${RED}   - Tailscale path: ${tailscale_success} of 5 Tailscale pings succeeded (80% required; direct paths only).${RESET}"
                     printf 'failure\n' > "$work_dir/status-${index}"
                 fi
 
