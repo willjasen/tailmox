@@ -62,11 +62,11 @@ case "$1" in
         ;;
     runtime.members)
         printf 'runtime.members.1.status (str) = joined\n'
-        printf 'runtime.members.1.ip (str) = ip(127.0.0.1)\n'
+        printf 'runtime.members.1.ip (str) = r(0) ip(127.0.0.1)\n'
         printf 'runtime.members.1.join_count (u32) = 1\n'
         printf 'runtime.members.1.config_version (u32) = 1\n'
         printf 'runtime.members.2.status (str) = joined\n'
-        printf 'runtime.members.2.ip (str) = ip(127.0.0.2)\n'
+        printf 'runtime.members.2.ip (str) = r(0) ip(127.0.0.2)\n'
         printf 'runtime.members.2.join_count (u32) = 1\n'
         printf 'runtime.members.2.config_version (u32) = 1\n'
         ;;
@@ -416,7 +416,7 @@ curl --silent --fail \
 curl --silent --fail http://127.0.0.1:18088/api/status |
     python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["services"]["corosync"]["active"]; assert d["cluster"]["quorate"] == "Yes"; assert d["corosync"]["members"][0]["name"] == "node-a"; assert d["tailscale"]["backendState"] == "Running"; assert d["webservers"]["hosts"][0]["running"]; assert d["tailmoxUpdate"]["available"]; assert d["tailmoxUpdate"]["error"] is None; assert d["influxdb"]["enabled"] and d["influxdb"]["online"]'
 curl --silent --fail http://127.0.0.1:18088/api/link-quality |
-    python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["links"]) == 1; assert d["links"][0]["hostname"] == "node-b"; assert d["links"][0]["quality"] == "good"; assert d["links"][0]["avgMs"] == 2.0'
+    python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["links"]) == 1; assert d["links"][0]["hostname"] == "node-b"; assert d["links"][0]["ip"] == "127.0.0.2"; assert d["links"][0]["quality"] == "good"; assert d["links"][0]["avgMs"] == 2.0'
 curl --silent --fail http://127.0.0.1:18088/api/link-quality-history |
     python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["series"][0]["name"] == "node-b"; assert d["series"][0]["samples"][0]["avgMs"] == 2.0'
 curl --silent --fail http://127.0.0.1:18088/api/mtu-history |

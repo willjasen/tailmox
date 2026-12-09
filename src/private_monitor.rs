@@ -790,6 +790,16 @@ fn parse_fields(output: &str) -> HashMap<String, String> {
         .collect()
 }
 
+fn cmap_ip_address(raw: &str) -> &str {
+    let raw = raw.trim();
+    raw.split_whitespace()
+        .find_map(|part| {
+            part.strip_prefix("ip(")
+                .and_then(|value| value.split_once(')').map(|(address, _)| address))
+        })
+        .unwrap_or(raw)
+}
+
 fn cmap_nodes(output: &str, prefix: &str) -> Vec<Map<String, Value>> {
     let mut nodes: HashMap<String, Map<String, Value>> = HashMap::new();
     for line in output.lines() {
@@ -802,14 +812,10 @@ fn cmap_nodes(output: &str, prefix: &str) -> Vec<Map<String, Value>> {
         }
         let node = nodes.entry(parts[2].to_string()).or_default();
         let field = parts[3].split_whitespace().next().unwrap_or(parts[3]);
-        let value = raw.trim();
         let value = if field == "ip" {
-            value
-                .strip_prefix("ip(")
-                .and_then(|value| value.strip_suffix(')'))
-                .unwrap_or(value)
+            cmap_ip_address(raw)
         } else {
-            value
+            raw.trim()
         };
         node.insert(field.to_string(), Value::String(value.to_string()));
     }
@@ -834,13 +840,11 @@ fn cmap_members(output: &str) -> Vec<Map<String, Value>> {
         }
         let member = members.entry(parts[2].to_string()).or_default();
         let field = parts[3].split_whitespace().next().unwrap_or(parts[3]);
-        let mut value = raw.trim();
-        if field == "ip" {
-            value = value
-                .strip_prefix("ip(")
-                .and_then(|value| value.strip_suffix(')'))
-                .unwrap_or(value);
-        }
+        let value = if field == "ip" {
+            cmap_ip_address(raw)
+        } else {
+            raw.trim()
+        };
         member.insert(field.to_string(), Value::String(value.to_string()));
     }
     let mut members: Vec<_> = members.into_iter().collect();
