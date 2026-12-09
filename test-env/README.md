@@ -336,7 +336,11 @@ For VM-ID-based environments, run it on the Proxmox host with
 
 `test-env/deploy-vms-api.sh` - creates linked clones of an existing template through the Proxmox API
 
-`test-env/revert-test-vms.sh` - used to revert VMs being tested with
+`test-env/revert-test-vms.sh <VM_ID> [VM_ID ...]` reverts test VMs to the
+`ready-for-testing` snapshot. Pass `--delete-tailscale-devices` to also delete
+all devices tagged `tag:tailmox` from the tailnet before restarting the VMs.
+This option requires an interactive terminal and prompts for the Tailscale API
+key with input hidden; credentials cannot be supplied on the command line.
 
 I currently have three Proxmox VMs with Proxmox installed inside of each. I am able to revert each VM to a snapshot named "ready-for-testing" that was taken after dependencies are installed and the "tailmox" project was cloned into the VM, but right before the script has been run for the first time. This allows testing `tailmox.sh` easily by reverting the VMs before the clustering processes and data have been created.
 
