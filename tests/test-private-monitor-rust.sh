@@ -241,6 +241,8 @@ for _ in $(seq 1 30); do
     sleep 0.1
 done
 
+ORIGINAL_UMASK=$(umask)
+umask 077
 TAILMOX_MONITOR_HOST=127.0.0.1 \
 TAILMOX_MONITOR_PORT=18088 \
 TAILMOX_MONITOR_CSRF_TOKEN=test-csrf \
@@ -266,6 +268,7 @@ CURL_ARGV_LOG="$TEST_TMP/curl-argv.log" \
 PATH="$MOCK_BIN:$PATH" \
     "$ROOT_DIR/target/debug/tailmox-monitor" >"$TEST_TMP/monitor.log" 2>&1 &
 MONITOR_PID=$!
+umask "$ORIGINAL_UMASK"
 
 for _ in $(seq 1 30); do
     if curl --silent --fail http://127.0.0.1:18088/health >/dev/null; then
@@ -293,11 +296,14 @@ if [[ ! -s "$TEST_TMP/public-snapshot.json" ]]; then
 fi
 python3 - "$TEST_TMP/public-snapshot.json" "$ROOT_DIR/tailmox-public-monitor.py" <<'PY'
 import json
+import os
 import runpy
+import stat
 import sys
 
 with open(sys.argv[1], encoding="utf-8") as snapshot_file:
     snapshot = json.load(snapshot_file)
+assert stat.S_IMODE(os.stat(sys.argv[1]).st_mode) == 0o644
 public_monitor = runpy.run_path(sys.argv[2])
 assert public_monitor["validate_snapshot"](snapshot)
 assert snapshot["schemaVersion"] == 5

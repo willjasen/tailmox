@@ -4,7 +4,7 @@ use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream, ToSocketAddrs};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3275,6 +3275,8 @@ fn write_public_snapshot(path: &str, workflow_gate: &Mutex<()>) -> Result<(), St
             .mode(0o644)
             .open(&temporary)
             .map_err(|_| "unable to create temporary public snapshot".to_string())?;
+        file.set_permissions(fs::Permissions::from_mode(0o644))
+            .map_err(|_| "unable to set public snapshot permissions".to_string())?;
         file.write_all(&contents)
             .and_then(|_| file.write_all(b"\n"))
             .map_err(|_| "unable to write public snapshot".to_string())?;
