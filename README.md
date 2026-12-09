@@ -472,3 +472,13 @@ This project has been a fun experiment of mine after seeing many say that it cou
 ---
 
 The original guide has been moved to [GUIDE.md](https://raw.githubusercontent.com/willjasen/tailmox/refs/heads/main/GUIDE.md)
+
+### Public monitor
+
+The public status service is a Rust binary that only reads its sanitized snapshot and static assets. It runs as the unprivileged `tailmox-public` user and exposes `/`, `/snapshot.json`, and the public CSS/JavaScript assets on `127.0.0.1:8089`.
+
+Build it on a supported host with:
+
+```bash
+cargo build --release
+```

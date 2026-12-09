@@ -7,3 +7,6 @@ __pycache__/
 
 # macOS Finder metadata
 .DS_Store
+
+# Rust build output
+/target/
